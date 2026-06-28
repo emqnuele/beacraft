@@ -1,0 +1,181 @@
+package com.example.beacraft;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.math.Vec3d;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class DeathManager {
+    private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-death");
+
+    private enum State {
+        ALIVE,
+        DEAD_WAITING,
+        RESPAWNING
+    }
+
+    private static State currentState = State.ALIVE;
+    private static int timer = 0;
+
+    // Black Box (Snapshot)
+    private static Vec3d lastDeathPos = null;
+    private static String lastDimension = "";
+    private static String lastKiller = "Unknown";
+    private static List<String> lastLostItems = new ArrayList<>();
+    private static long lastDeathTime = 0;
+
+    public static void reset() {
+        currentState = State.ALIVE;
+        timer = 0;
+    }
+
+    public static void tick(MinecraftClient client) {
+        if (client.player == null || client.world == null)
+            return;
+
+        switch (currentState) {
+            case ALIVE:
+                if (client.player.isDead() || client.player.getHealth() <= 0) {
+                    LOGGER.info("Death Detected! Initializing Black Box Snapshot...");
+                    snapshot(client);
+
+                    // 1. Notify LLM Immediately
+                    JsonObject alert = new JsonObject();
+                    alert.addProperty("status", "INTERRUPTED");
+                    alert.addProperty("reason", "Death Detected");
+                    JsonObject event = new JsonObject();
+                    event.addProperty("type", "death_detected");
+                    event.addProperty("timestamp", System.currentTimeMillis() / 1000L);
+                    alert.add("event", event);
+                    ActionManager.broadcast(alert.toString());
+
+                    // Reset Mod State (Silently)
+                    ActionManager.stop(true);
+                    currentState = State.DEAD_WAITING;
+                    timer = 80; // 4 seconds (20 tps * 4)
+                }
+                break;
+
+            case DEAD_WAITING:
+                if (timer > 0) {
+                    timer--;
+                } else {
+                    LOGGER.info("Cinematic wait over. Requesting Respawn...");
+                    client.player.requestRespawn();
+                    currentState = State.RESPAWNING;
+                    timer = 20; // Timeout/Buffer
+                }
+                break;
+
+            case RESPAWNING:
+                // Wait until alive again
+                if (client.player.isAlive() && client.player.getHealth() > 0) {
+                    LOGGER.info("Respawn confirmed. Sending Death Report.");
+                    broadcastDeathEvent(client);
+                    currentState = State.ALIVE;
+                }
+                break;
+        }
+    }
+
+    private static void snapshot(MinecraftClient client) {
+        // 1. Position
+        lastDeathPos = client.player.getPos();
+        String dimKey = client.world.getRegistryKey().getValue().toString();
+        lastDimension = dimKey;
+
+        // 2. Killer
+        if (client.player.getAttacker() != null) {
+            lastKiller = client.player.getAttacker().getName().getString();
+        } else {
+            // Try to infer from recent damage source if accessible, but client-side is
+            // limited.
+            // We use "Unknown" or infer from SelfPreservation if needed, but "Unknown" is
+            // safe default.
+            lastKiller = "Unknown";
+        }
+
+        lastDeathTime = System.currentTimeMillis() / 1000L;
+
+        // 3. Inventory (Snapshot everything before it's gone - effectively it's gone on
+        // death packet usually)
+        // But client.player.inventory might still have items in the tick of death?
+        // Actually when isDead is true, inventory might be cleared by server sync.
+        // Ideally we should catch it the TICK BEFORE or just assume we capture what we
+        // can.
+        // If it's empty, so be it.
+
+        lastLostItems.clear();
+        for (int i = 0; i < client.player.getInventory().size(); i++) {
+            ItemStack stack = client.player.getInventory().getStack(i);
+            if (!stack.isEmpty()) {
+                lastLostItems.add(stack.getItem().getName().getString() + " x" + stack.getCount());
+            }
+        }
+    }
+
+    private static void broadcastDeathEvent(MinecraftClient client) {
+        JsonObject json = new JsonObject();
+        json.addProperty("type", "death_event");
+        json.addProperty("timestamp", lastDeathTime);
+
+        JsonObject details = new JsonObject();
+        details.addProperty("cause", lastKiller);
+
+        JsonObject pos = new JsonObject();
+        if (lastDeathPos != null) {
+            pos.addProperty("x", lastDeathPos.x);
+            pos.addProperty("y", lastDeathPos.y);
+            pos.addProperty("z", lastDeathPos.z);
+        }
+        details.add("death_pos", pos);
+        details.addProperty("dimension", lastDimension);
+
+        JsonArray items = new JsonArray();
+        for (String itemStr : lastLostItems) {
+            items.add(itemStr);
+        }
+        details.add("lost_items", items);
+
+        json.add("details", details);
+
+        JsonObject status = new JsonObject();
+        status.addProperty("location", "respawn_point"); // We assume typical respawn
+        JsonObject curPos = new JsonObject();
+        curPos.addProperty("x", client.player.getX());
+        curPos.addProperty("y", client.player.getY());
+        curPos.addProperty("z", client.player.getZ());
+        status.add("pos", curPos);
+        status.addProperty("inventory", "empty"); // Usually empty after death
+
+        json.add("current_status", status);
+
+        ActionManager.broadcast(json.toString());
+    }
+
+    public static String getLastDeathInfo() {
+        if (lastDeathPos == null) {
+            return "{\"error\": \"No death recorded yet.\"}";
+        }
+
+        JsonObject json = new JsonObject();
+        json.addProperty("result", "death_log");
+        json.addProperty("timestamp", lastDeathTime);
+        json.addProperty("killer", lastKiller);
+        json.addProperty("dimension", lastDimension);
+
+        JsonObject pos = new JsonObject();
+        pos.addProperty("x", lastDeathPos.x);
+        pos.addProperty("y", lastDeathPos.y);
+        pos.addProperty("z", lastDeathPos.z);
+        json.add("coordinates", pos);
+
+        return json.toString();
+    }
+}

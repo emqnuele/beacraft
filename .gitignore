@@ -1,0 +1,31 @@
+# gradle
+.gradle/
+build/
+out/
+
+# fabric loom
+.fabric/
+run/
+
+# portable jdk (provisioned via `make setup`)
+.jdk/
+
+# ide
+.idea/
+*.iml
+*.ipr
+*.iws
+.eclipse/
+.classpath
+.project
+.settings/
+bin/
+
+# vscode (keep shared settings, ignore the rest)
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# os
+.DS_Store
+Thumbs.db

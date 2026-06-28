@@ -1,0 +1,15 @@
+{
+  "java.configuration.runtimes": [
+    {
+      "name": "JavaSE-21",
+      "path": "${workspaceFolder}/.jdk/current",
+      "default": true
+    }
+  ],
+  "java.import.gradle.java.home": "${workspaceFolder}/.jdk/current",
+  "java.jdt.ls.java.home": "${workspaceFolder}/.jdk/current",
+  "files.exclude": {
+    "**/.gradle": true,
+    "**/build": true
+  }
+}

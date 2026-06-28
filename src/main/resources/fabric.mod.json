@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "beacraft",
+  "version": "${version}",
+  "name": "BeaCraft Client Agent",
+  "description": "WebSocket-driven AI agent controller for Minecraft (Fabric 1.21.1).",
+  "authors": [
+    "emqnuele"
+  ],
+  "contact": {
+    "sources": "https://github.com/emqnuele"
+  },
+  "license": "CC0-1.0",
+  "icon": "assets/beacraft/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.example.beacraft.BeaCraftMod"
+    ]
+  },
+  "mixins": [
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

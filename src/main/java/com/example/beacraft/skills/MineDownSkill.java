@@ -8,6 +8,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class MineDownSkill implements Skill {
+
+    // Close enough to the block centre: ~0.1 blocks. The player hitbox is 0.6
+    // wide inside a 1.0 block, so this leaves plenty of clearance and needs no
+    // teleport to finish the job.
+    private static final double ALIGN_TOLERANCE = 0.01;
+
+    // How hard to pull towards the centre each tick. Gentle on purpose: a sharp
+    // correction is exactly the kind of movement that does not look human.
+    private static final double ALIGN_PULL = 0.2;
+
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-minedown");
 
     private enum State {
@@ -62,12 +72,17 @@ public class MineDownSkill implements Skill {
                 double dx = targetX - pos.x;
                 double dz = targetZ - pos.z;
 
-                if (dx * dx + dz * dz < 0.005) {
+                // Centered by velocity alone. There used to be a setPosition
+                // snap here for the last ~0.07 blocks: harmless in vanilla, but
+                // it is a sub-block teleport, the only thing in the whole mod
+                // that does not go through normal input — and the first thing an
+                // anticheat flags. The remaining offset is well inside the block.
+                if (dx * dx + dz * dz < ALIGN_TOLERANCE) {
                     client.player.setVelocity(0, client.player.getVelocity().y, 0);
-                    client.player.setPosition(targetX, pos.y, targetZ);
                     state = State.PREPARE;
                 } else {
-                    client.player.setVelocity(dx * 0.2, client.player.getVelocity().y, dz * 0.2);
+                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getVelocity().y,
+                            dz * ALIGN_PULL);
                 }
                 break;
 

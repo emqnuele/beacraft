@@ -20,6 +20,13 @@ public class BeaCraftMod implements ModInitializer {
 
         startWebSocketServer();
 
+        // Bea's ears: without this she can write in game chat but never read it
+        try {
+            ChatListener.register();
+        } catch (NoClassDefFoundError e) {
+            LOGGER.error("ClientReceiveMessageEvents not found: in-game chat will not be heard.");
+        }
+
         // Register Client Tick
         // Note: For a strictly correct Fabric mod, client-specific code should be in a
         // ClientModInitializer
@@ -73,6 +80,9 @@ public class BeaCraftMod implements ModInitializer {
         if (tickCounter >= 20) {
             tickCounter = 0;
             try {
+                // join/leave come from diffing the tab list: the system chat line
+                // carries no uuid and a server can reword or suppress it
+                ChatListener.tickPlayerList(client);
                 String jsonPacket = GameStateGatherer.captureGamePacket(client);
                 if (server != null && connected) {
                     server.broadcast(jsonPacket); // Broadcast to Python middleware
@@ -92,6 +102,7 @@ public class BeaCraftMod implements ModInitializer {
         StuckManager.reset(client);
         GravityDefyerManager.reset();
         DeathManager.reset();
+        ChatListener.reset();
 
         LOGGER.info("WebSocket client connected. Automation enabled.");
     }
@@ -114,11 +125,14 @@ public class BeaCraftMod implements ModInitializer {
     private void startWebSocketServer() {
         int port = 8080;
         try {
-            // Bind to 0.0.0.0 to ensure we listen on all interfaces (IPv4/IPv6)
-            server = new SimpleWebSocketServer(new InetSocketAddress("0.0.0.0", port));
+            // Loopback only. This socket can drive the minecraft client: bound to
+            // 0.0.0.0 it let anyone on the same network play as Bea, with no
+            // authentication whatsoever. The brain runs on this machine.
+            String host = System.getProperty("beacraft.host", "127.0.0.1");
+            server = new SimpleWebSocketServer(new InetSocketAddress(host, port));
             server.setReuseAddr(true);
             server.start();
-            LOGGER.info("WebSocket Server started on port " + port);
+            LOGGER.info("WebSocket Server started on " + host + ":" + port);
             ActionManager.setServer(server);
         } catch (Exception e) {
             LOGGER.error("Failed to start WebSocket server on port " + port, e);

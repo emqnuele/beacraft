@@ -1,0 +1,146 @@
+package com.example.beacraft;
+
+import com.google.gson.JsonObject;
+import com.mojang.authlib.GameProfile;
+
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.PlayerListEntry;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * Bea's ears in game.
+ *
+ * Until this existed the mod registered only ClientTickEvents: other players'
+ * messages never left the mod at all, so Bea could write in chat but not read
+ * it. On a server with other people that cut her out of half the game.
+ *
+ * The UUID is the point. It comes from the sender's GameProfile and is the only
+ * stable identity a player has — everything social on the Python side (the
+ * roster, the person cards, the attention gate) is keyed on it. A display name
+ * is not an identity: it changes, and two people can share one.
+ */
+public final class ChatListener {
+
+    private ChatListener() {
+    }
+
+    /** Players seen in the tab list on the last check, for join/leave diffing. */
+    private static final Set<String> knownPlayers = new HashSet<>();
+
+    private static boolean rosterPrimed = false;
+
+    public static void register() {
+        ClientReceiveMessageEvents.CHAT.register((message, signedMessage, sender, params, timestamp) -> {
+            broadcastChat("player", sender, message.getString());
+        });
+
+        // System lines: joins, leaves, deaths, /me. `overlay` is the action bar,
+        // which is UI feedback and not something anybody said.
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+            if (overlay)
+                return;
+            broadcastChat("system", null, message.getString());
+        });
+
+        BeaCraftMod.LOGGER.info("ChatListener registered: Bea can hear in-game chat.");
+    }
+
+    private static void broadcastChat(String kind, GameProfile sender, String text) {
+        if (text == null || text.isBlank())
+            return;
+
+        JsonObject json = new JsonObject();
+        json.addProperty("type", "chat");
+        json.addProperty("kind", kind);
+        json.addProperty("text", text);
+        json.addProperty("ts", System.currentTimeMillis() / 1000L);
+
+        if (sender != null) {
+            JsonObject author = new JsonObject();
+            author.addProperty("uuid", sender.getId().toString());
+            author.addProperty("name", sender.getName());
+            json.add("author", author);
+            json.addProperty("distance", distanceTo(sender.getId().toString()));
+        }
+
+        ActionManager.broadcast(json.toString());
+    }
+
+    /**
+     * How far away the speaker is, or -1 when they are not in render distance.
+     *
+     * Someone talking right next to her is talking TO her; someone shouting from
+     * across the map is not. The attention gate reads this to tell them apart.
+     */
+    private static double distanceTo(String uuid) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.player == null || client.world == null)
+            return -1;
+        for (var entity : client.world.getPlayers()) {
+            if (entity.getUuid().toString().equals(uuid)) {
+                return Math.round(entity.distanceTo(client.player) * 10.0) / 10.0;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Diffs the tab list to emit join/leave events with UUIDs.
+     *
+     * The system chat line ("Marco joined the game") carries no UUID and can be
+     * suppressed or reworded by the server, so it cannot be the source of truth
+     * for who is around.
+     */
+    public static void tickPlayerList(MinecraftClient client) {
+        if (client.getNetworkHandler() == null)
+            return;
+
+        Set<String> current = new HashSet<>();
+        for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
+            GameProfile profile = entry.getProfile();
+            if (profile == null || profile.getId() == null)
+                continue;
+            String uuid = profile.getId().toString();
+            current.add(uuid);
+            // the first pass only learns who is already here: announcing every
+            // one of them as a join would be a lie
+            if (rosterPrimed && !knownPlayers.contains(uuid)) {
+                broadcastPlayerEvent("join", uuid, profile.getName());
+            }
+        }
+
+        if (rosterPrimed) {
+            for (String uuid : knownPlayers) {
+                if (!current.contains(uuid)) {
+                    broadcastPlayerEvent("leave", uuid, "");
+                }
+            }
+        }
+
+        knownPlayers.clear();
+        knownPlayers.addAll(current);
+        rosterPrimed = true;
+    }
+
+    private static void broadcastPlayerEvent(String event, String uuid, String name) {
+        JsonObject json = new JsonObject();
+        json.addProperty("type", "player_event");
+        json.addProperty("event", event);
+        json.addProperty("ts", System.currentTimeMillis() / 1000L);
+
+        JsonObject player = new JsonObject();
+        player.addProperty("uuid", uuid);
+        player.addProperty("name", name == null ? "" : name);
+        json.add("player", player);
+
+        ActionManager.broadcast(json.toString());
+    }
+
+    public static void reset() {
+        knownPlayers.clear();
+        rosterPrimed = false;
+    }
+}

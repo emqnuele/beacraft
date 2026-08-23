@@ -123,6 +123,10 @@ public class DeathManager {
     private static void broadcastDeathEvent(MinecraftClient client) {
         JsonObject json = new JsonObject();
         json.addProperty("type", "death_event");
+        // a status too: the packet carried a full account of the death — cause,
+        // coordinates, what she lost — and none of it reached her because the
+        // python side only dispatched on `status`
+        json.addProperty("status", "DIED");
         json.addProperty("timestamp", lastDeathTime);
 
         JsonObject details = new JsonObject();

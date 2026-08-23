@@ -73,12 +73,47 @@ public class SelfPreservationManager {
 
             Entity attacker = getBestGuessAttacker(client);
 
+            // Tell Bea she was hurt, whoever did it. Damage from a PLAYER is a
+            // social event, not just a number going down: it means somebody made
+            // a decision about her, and she should always get to react to that.
+            broadcastCombat(client, attacker, damageTaken, currentHealth);
+
             if (attacker != null) {
                 handleValidThreat(client, attacker, damageTaken);
             } else {
                 LOGGER.warn("Damage taken, but could not identify attacker. Scanning for nearby candidates...");
             }
         }
+    }
+
+    private static void broadcastCombat(MinecraftClient client, Entity attacker, float damage, float health) {
+        JsonObject json = new JsonObject();
+        json.addProperty("type", "combat");
+        json.addProperty("event", "hurt");
+        json.addProperty("damage", damage);
+        json.addProperty("health", health);
+        json.addProperty("ts", System.currentTimeMillis() / 1000L);
+
+        if (attacker instanceof PlayerEntity) {
+            json.addProperty("source", "player");
+            JsonObject by = new JsonObject();
+            by.addProperty("uuid", attacker.getUuid().toString());
+            by.addProperty("name", attacker.getName().getString());
+            by.addProperty("distance", Math.round(attacker.distanceTo(client.player) * 10.0) / 10.0);
+            json.add("by", by);
+        } else if (attacker != null) {
+            json.addProperty("source", "mob");
+            JsonObject by = new JsonObject();
+            by.addProperty("name", attacker.getName().getString());
+            by.addProperty("type", attacker.getType().getName().getString());
+            by.addProperty("distance", Math.round(attacker.distanceTo(client.player) * 10.0) / 10.0);
+            json.add("by", by);
+        } else {
+            // no attacker: fall damage, lava, drowning, starvation
+            json.addProperty("source", "environment");
+        }
+
+        ActionManager.broadcast(json.toString());
     }
 
     private static Entity getBestGuessAttacker(MinecraftClient client) {

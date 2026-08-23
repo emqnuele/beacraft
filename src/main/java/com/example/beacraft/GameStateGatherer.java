@@ -3,8 +3,10 @@ package com.example.beacraft;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.mojang.authlib.GameProfile;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -15,6 +17,8 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 public class GameStateGatherer {
     private static final Gson gson = new Gson();
@@ -114,31 +118,7 @@ public class GameStateGatherer {
 
         json.add("inventory", inv);
 
-        // Lidar (4x4x4 radius)
-        JsonObject lidar = new JsonObject();
-        lidar.addProperty("radius", 4);
-        JsonArray blocks = new JsonArray();
-        BlockPos playerBlockPos = p.getBlockPos();
-        int r = 4;
-        for (int x = -r; x <= r; x++) {
-            for (int y = -r; y <= r; y++) {
-                for (int z = -r; z <= r; z++) {
-                    BlockPos target = playerBlockPos.add(x, y, z);
-                    BlockState state = client.world.getBlockState(target);
-                    // Only send non-air blocks to save bandwidth/tokens
-                    if (!state.isAir()) {
-                        JsonObject b = new JsonObject();
-                        b.addProperty("x", target.getX());
-                        b.addProperty("y", target.getY());
-                        b.addProperty("z", target.getZ());
-                        b.addProperty("name", Registries.BLOCK.getId(state.getBlock()).toString());
-                        blocks.add(b);
-                    }
-                }
-            }
-        }
-        lidar.add("blocks", blocks);
-        json.add("lidar", lidar);
+        json.add("lidar", captureLidar(client, p));
 
         // Entities
         JsonArray entitiesJson = new JsonArray();
@@ -151,6 +131,15 @@ public class GameStateGatherer {
             ent.addProperty("id", e.getId());
             ent.addProperty("type", Registries.ENTITY_TYPE.getId(e.getType()).toString());
             ent.addProperty("name", e.getName().getString());
+
+            // A player is not a mob with a nicer name. Without the UUID there is
+            // no stable identity, and with no identity the whole social layer on
+            // the Python side (roster, person cards, attention) stays switched
+            // off exactly where it would matter most.
+            if (e instanceof PlayerEntity) {
+                ent.addProperty("is_player", true);
+                ent.addProperty("uuid", e.getUuid().toString());
+            }
 
             JsonObject ePos = new JsonObject();
             ePos.addProperty("x", e.getX());
@@ -166,8 +155,9 @@ public class GameStateGatherer {
         }
         json.add("entities", entitiesJson);
 
-        // Events (Empty for now)
-        json.add("events", new JsonArray());
+        // Who is on the server at all — not just who is within render distance.
+        // Somebody talking in chat from across the map still exists.
+        json.add("players_online", capturePlayerList(client));
 
         // GUI State
         JsonObject guiState = new JsonObject();
@@ -228,6 +218,106 @@ public class GameStateGatherer {
         json.add("gui_state", guiState);
 
         return gson.toJson(json);
+    }
+
+    /** Blocks worth naming one by one; everything else becomes a tally. */
+    private static final String[] INTERESTING = {
+            "_ore", "chest", "barrel", "furnace", "crafting", "water", "lava", "bed",
+            "door", "torch", "spawner", "portal", "anvil", "shulker", "hopper",
+            "sign", "ancient_debris", "beacon", "enchanting"
+    };
+
+    private static final int LIDAR_RADIUS = 4;
+
+    /**
+     * The world around her, at a price she can afford.
+     *
+     * The old version sent every non-air block in a 9x9x9 cube — underground
+     * that is ~700 JSON entries, once a second, straight into the prompt. Almost
+     * all of it is "stone", repeated hundreds of times, which tells her nothing
+     * she does not already know.
+     *
+     * So: name the blocks that would change a decision (ores, containers,
+     * liquids, workstations) and the ground and ceiling she actually stands
+     * between; count the rest.
+     */
+    private static JsonObject captureLidar(MinecraftClient client, PlayerEntity p) {
+        JsonObject lidar = new JsonObject();
+        lidar.addProperty("radius", LIDAR_RADIUS);
+
+        JsonArray notable = new JsonArray();
+        Map<String, Integer> bulk = new TreeMap<>();
+        BlockPos origin = p.getBlockPos();
+
+        for (int x = -LIDAR_RADIUS; x <= LIDAR_RADIUS; x++) {
+            for (int y = -LIDAR_RADIUS; y <= LIDAR_RADIUS; y++) {
+                for (int z = -LIDAR_RADIUS; z <= LIDAR_RADIUS; z++) {
+                    BlockPos target = origin.add(x, y, z);
+                    BlockState state = client.world.getBlockState(target);
+                    if (state.isAir())
+                        continue;
+
+                    String id = Registries.BLOCK.getId(state.getBlock()).toString();
+                    if (isInteresting(id)) {
+                        JsonObject b = new JsonObject();
+                        b.addProperty("x", target.getX());
+                        b.addProperty("y", target.getY());
+                        b.addProperty("z", target.getZ());
+                        b.addProperty("name", id);
+                        b.addProperty("distance", Math.round(Math.sqrt(x * x + y * y + z * z) * 10.0) / 10.0);
+                        notable.add(b);
+                    } else {
+                        bulk.merge(shortName(id), 1, Integer::sum);
+                    }
+                }
+            }
+        }
+
+        lidar.add("blocks", notable);
+
+        JsonObject surroundings = new JsonObject();
+        for (Map.Entry<String, Integer> entry : bulk.entrySet()) {
+            surroundings.addProperty(entry.getKey(), entry.getValue());
+        }
+        lidar.add("surrounded_by", surroundings);
+
+        // what she is standing on and what is over her head: the two blocks that
+        // decide whether she can walk and whether she can jump
+        lidar.addProperty("standing_on",
+                shortName(Registries.BLOCK.getId(client.world.getBlockState(origin.down()).getBlock()).toString()));
+        lidar.addProperty("above_head",
+                shortName(Registries.BLOCK.getId(client.world.getBlockState(origin.up(2)).getBlock()).toString()));
+        return lidar;
+    }
+
+    private static boolean isInteresting(String blockId) {
+        for (String needle : INTERESTING) {
+            if (blockId.contains(needle))
+                return true;
+        }
+        return false;
+    }
+
+    private static String shortName(String blockId) {
+        int colon = blockId.indexOf(':');
+        return colon >= 0 ? blockId.substring(colon + 1) : blockId;
+    }
+
+    /** Everyone on the server, from the tab list — render distance or not. */
+    private static JsonArray capturePlayerList(MinecraftClient client) {
+        JsonArray players = new JsonArray();
+        if (client.getNetworkHandler() == null)
+            return players;
+        for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
+            GameProfile profile = entry.getProfile();
+            if (profile == null || profile.getId() == null)
+                continue;
+            JsonObject player = new JsonObject();
+            player.addProperty("uuid", profile.getId().toString());
+            player.addProperty("name", profile.getName());
+            players.add(player);
+        }
+        return players;
     }
 
     private static void contextSlot(JsonArray arr, int i, ItemStack s) {

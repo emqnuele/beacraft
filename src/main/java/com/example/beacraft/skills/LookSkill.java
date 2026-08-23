@@ -31,7 +31,20 @@ public class LookSkill implements Skill {
         this.targetYaw = client.player.getYaw();
         this.targetPitch = client.player.getPitch();
 
-        if (params.has("direction")) {
+        if (params.has("player")) {
+            // Looking at someone is not decoration: it is how a person shows
+            // they are paying attention to you.
+            String who = params.get("player").getAsString();
+            net.minecraft.entity.Entity target = findPlayer(client, who);
+            if (target == null) {
+                result = "FAILURE_NOT_FOUND";
+                this.isComplete = true;
+                return;
+            }
+            aimAt(client, target.getEyePos());
+            this.hasTarget = true;
+
+        } else if (params.has("direction")) {
             // Semantic Look
             String dir = params.get("direction").getAsString().toLowerCase();
             this.targetYaw = client.player.getYaw(); // Default keep current
@@ -70,26 +83,41 @@ public class LookSkill implements Skill {
             this.hasTarget = true;
 
         } else if (params.has("x") && params.has("y") && params.has("z")) {
-            // Look at coordinate
-            double x = params.get("x").getAsDouble();
-            double y = params.get("y").getAsDouble();
-            double z = params.get("z").getAsDouble();
-
-            Vec3d pPos = client.player.getEyePos();
-            double dx = x - pPos.x;
-            double dy = y - pPos.y; // Eye to Target Y
-            double dz = z - pPos.z;
-            double distHorizontal = Math.sqrt(dx * dx + dz * dz);
-
-            this.targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
-            this.targetPitch = (float) -(Math.toDegrees(Math.atan2(dy, distHorizontal)));
-
+            aimAt(client, new Vec3d(
+                    params.get("x").getAsDouble(),
+                    params.get("y").getAsDouble(),
+                    params.get("z").getAsDouble()));
             this.hasTarget = true;
         } else {
             // No valid params
             result = "FAILURE_INVALID_ARGS";
             this.isComplete = true;
         }
+    }
+
+    private void aimAt(MinecraftClient client, Vec3d target) {
+        Vec3d eye = client.player.getEyePos();
+        double dx = target.x - eye.x;
+        double dy = target.y - eye.y;
+        double dz = target.z - eye.z;
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+
+        this.targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
+        this.targetPitch = (float) -(Math.toDegrees(Math.atan2(dy, horizontal)));
+    }
+
+    private net.minecraft.entity.Entity findPlayer(MinecraftClient client, String who) {
+        if (client.world == null)
+            return null;
+        for (net.minecraft.client.network.AbstractClientPlayerEntity other : client.world.getPlayers()) {
+            if (other == client.player)
+                continue;
+            if (other.getName().getString().equalsIgnoreCase(who)
+                    || other.getUuid().toString().equalsIgnoreCase(who)) {
+                return other;
+            }
+        }
+        return null;
     }
 
     @Override

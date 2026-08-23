@@ -39,6 +39,9 @@ public class GameStateGatherer {
         JsonObject playerJson = new JsonObject();
         PlayerEntity p = client.player;
         playerJson.addProperty("name", p.getName().getString());
+        // her own uuid: without it she cannot tell her own chat messages from
+        // everyone else's, and would end up answering herself
+        playerJson.addProperty("uuid", p.getUuid().toString());
         playerJson.addProperty("health", p.getHealth());
         playerJson.addProperty("food", p.getHungerManager().getFoodLevel());
         playerJson.addProperty("saturation", p.getHungerManager().getSaturationLevel());

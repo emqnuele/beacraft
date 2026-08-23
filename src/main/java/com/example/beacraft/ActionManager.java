@@ -146,6 +146,19 @@ public class ActionManager {
                     newSkill = new ChatSkill();
                     break;
 
+                // --- playing WITH people, not just near them ---
+                case "goto_player":
+                    params.addProperty("once", true);
+                    newSkill = new FollowSkill();
+                    break;
+                case "follow_player":
+                    params.addProperty("once", false);
+                    newSkill = new FollowSkill();
+                    break;
+                case "give_item":
+                    newSkill = new GiveSkill();
+                    break;
+
                 default:
                     LOGGER.warn("Unknown action: " + action);
             }

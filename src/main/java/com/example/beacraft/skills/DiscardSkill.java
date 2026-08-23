@@ -18,18 +18,24 @@ public class DiscardSkill implements Skill {
 
     private String itemQuery;
     private boolean discardAll;
-    // private int quantity; // For now simplified to "all" or single stack logic
+
+    // How many are still owed. Only meaningful when a count was asked for:
+    // "give Marco 5 wood" must not empty the whole inventory into his face.
+    private int remaining;
+    private int dropped;
 
     @Override
     public void start(JsonObject params, MinecraftClient client) {
         this.itemQuery = params.has("item") ? params.get("item").getAsString() : null;
-        // Default to all for now as user prompt suggests "quantity: all"
-        this.discardAll = true;
+        this.remaining = params.has("count") ? Math.max(0, params.get("count").getAsInt()) : 0;
+        this.discardAll = this.remaining == 0;
+        this.dropped = 0;
 
         this.timer = 0;
         this.finished = false;
 
-        LOGGER.info("Starting DiscardSkill. Item: " + itemQuery);
+        LOGGER.info("Starting DiscardSkill. Item: " + itemQuery
+                + (discardAll ? " (all)" : " x" + remaining));
     }
 
     @Override
@@ -68,15 +74,29 @@ public class DiscardSkill implements Skill {
                 if (!s.isEmpty()) {
                     String id = Registries.ITEM.getId(s.getItem()).toString();
                     if (SmartBlockMatcher.countsAs(id, itemQuery)) {
-                        LOGGER.info("Discarding " + id + " from slot " + i);
+                        // THROW action: button=0 throws one, button=1 the stack.
+                        // Vanilla has no "throw exactly N", so whole stacks go
+                        // first and the remainder goes one at a time.
+                        boolean wholeStack = discardAll || s.getCount() <= remaining;
+                        int button = wholeStack ? 1 : 0;
+                        int thrown = wholeStack ? s.getCount() : 1;
 
-                        // THROW action:
-                        // button=0 -> Throw 1 item
-                        // button=1 -> Throw entire stack
-                        client.interactionManager.clickSlot(syncId, i, 1, SlotActionType.THROW, client.player);
+                        LOGGER.info("Discarding " + (wholeStack ? "stack of " : "1 ") + id
+                                + " from slot " + i);
+                        client.interactionManager.clickSlot(syncId, i, button, SlotActionType.THROW,
+                                client.player);
+
+                        dropped += thrown;
+                        if (!discardAll) {
+                            remaining -= thrown;
+                            if (remaining <= 0) {
+                                finished = true;
+                                return;
+                            }
+                        }
 
                         foundAny = true;
-                        timer = 5; // Wait a bit between throws
+                        timer = wholeStack ? 5 : 2;
                         return; // Check next tick (sequential dropping)
                     }
                 }
@@ -84,7 +104,9 @@ public class DiscardSkill implements Skill {
 
             if (!foundAny) {
                 LOGGER.info("No more " + itemQuery + " found to discard.");
-                if (itemQuery != null) { // Only report failure if we looked for something specific
+                // Having dropped some of what was asked for is a partial success,
+                // not a failure: she gave what she had.
+                if (itemQuery != null && dropped == 0) {
                     result = "FAILURE_ITEM_NOT_FOUND";
                 }
                 finished = true;
@@ -110,9 +132,8 @@ public class DiscardSkill implements Skill {
     public JsonObject getFeedback() {
         JsonObject json = new JsonObject();
         json.addProperty("item", itemQuery);
-        // json.addProperty("count", discardedCount); // Need to track this in future
-        // logic
-        json.addProperty("message", "Discard complete");
+        json.addProperty("count", dropped);
+        json.addProperty("message", "Dropped " + dropped + " " + itemQuery);
         return json;
     }
 

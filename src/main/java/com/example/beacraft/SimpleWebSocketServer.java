@@ -6,6 +6,7 @@ import org.java_websocket.server.WebSocketServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -13,9 +14,11 @@ public class SimpleWebSocketServer extends WebSocketServer {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-server");
     private final AtomicInteger activeConnections = new AtomicInteger(0);
+    private final String handshakeJson;
 
-    public SimpleWebSocketServer(InetSocketAddress address) {
+    public SimpleWebSocketServer(InetSocketAddress address, String handshakeJson) {
         super(address);
+        this.handshakeJson = handshakeJson;
     }
 
     @Override
@@ -23,8 +26,8 @@ public class SimpleWebSocketServer extends WebSocketServer {
         int count = activeConnections.incrementAndGet();
         LOGGER.info("New connection from " + conn.getRemoteSocketAddress());
         LOGGER.info("Active WebSocket connections: " + count);
-        // Send a welcome message
-        conn.send("{\"status\": \"CONNECTED\", \"message\": \"Welcome to BeaCraft\"}");
+        // who the agent is actually talking to: version, protocol, actions
+        conn.send(handshakeJson);
     }
 
     @Override
@@ -48,13 +51,20 @@ public class SimpleWebSocketServer extends WebSocketServer {
 
     @Override
     public void onError(WebSocket conn, Exception ex) {
+        // start() reports a busy port here, asynchronously, not by throwing: this
+        // used to scroll past as one line and the mod looked like it had started
+        if (conn == null && ex instanceof BindException) {
+            LOGGER.error("PORT " + getPort() + " IS ALREADY IN USE. BeaCraft is NOT listening: nothing can "
+                    + "drive the game. Free the port or change it in config/beacraft.json.", ex);
+            return;
+        }
         LOGGER.error("An error occurred on connection " + (conn != null ? conn.getRemoteSocketAddress() : "null") + ":"
                 + ex);
     }
 
     @Override
     public void onStart() {
-        LOGGER.info("WebSocket Server started successfully");
+        LOGGER.info("WebSocket Server started successfully on port " + getPort());
     }
 
     public boolean hasActiveConnections() {

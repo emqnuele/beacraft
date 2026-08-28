@@ -7,9 +7,32 @@ import net.minecraft.client.MinecraftClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 public class ActionManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-action");
     private static final Gson gson = new Gson();
+
+    /**
+     * Every action this build understands, announced in the handshake.
+     *
+     * One list drives both what the agent is told it can ask for and what is
+     * accepted below, so a mod that is older than the brain says so out loud
+     * instead of swallowing the command.
+     */
+    private static final Set<String> KNOWN_ACTIONS = Collections.unmodifiableSet(new LinkedHashSet<>(List.of(
+            "move_to", "stop_moving", "look_at", "mine_block", "place_block", "select_slot",
+            "find_block", "pillar_up", "mine_down", "bridge", "craft_item", "use_block",
+            "smelt_item", "store_item", "retrieve_item", "equip_item", "discard_item",
+            "eat_food", "attack_entity", "check_death_log", "request_screenshot", "chat",
+            "goto_player", "follow_player", "give_item")));
+
+    public static Set<String> knownActions() {
+        return KNOWN_ACTIONS;
+    }
 
     private static Skill currentSkill = null;
     private static String currentActionName = "idle";
@@ -57,6 +80,15 @@ public class ActionManager {
 
             String action = json.get("action").getAsString();
             JsonObject params = json.has("parameters") ? json.getAsJsonObject("parameters") : new JsonObject();
+
+            // checked before stopping anything: an action this build does not
+            // have must not also kill the skill that was running
+            if (!KNOWN_ACTIONS.contains(action)) {
+                LOGGER.warn("Unknown action: " + action);
+                broadcastFailure(action, "FAILURE_UNKNOWN_ACTION",
+                        "this build of the mod does not know '" + action + "': it is older than the agent driving it");
+                return;
+            }
 
             LOGGER.info("Executing action: " + action);
 
@@ -160,7 +192,9 @@ public class ActionManager {
                     break;
 
                 default:
-                    LOGGER.warn("Unknown action: " + action);
+                    // declared in KNOWN_ACTIONS but not wired here: a bug in this file
+                    LOGGER.error("Action '" + action + "' is declared but not implemented.");
+                    broadcastFailure(action, "FAILURE_NOT_IMPLEMENTED", "declared but not wired to a skill");
             }
 
             if (newSkill != null) {
@@ -184,6 +218,15 @@ public class ActionManager {
         if (server != null) {
             server.broadcast(message);
         }
+    }
+
+    private static void broadcastFailure(String action, String result, String message) {
+        JsonObject json = new JsonObject();
+        json.addProperty("status", "FINISHED");
+        json.addProperty("action", action);
+        json.addProperty("result", result);
+        json.addProperty("message", message);
+        broadcast(gson.toJson(json));
     }
 
     public static void stop() {

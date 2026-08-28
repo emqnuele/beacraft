@@ -92,3 +92,8 @@ clean-all: clean
 env:
 	@echo "JAVA_HOME = $(JAVA_HOME)"
 	@[ -x "$(JAVA)" ] && "$(JAVA)" -version || echo "(nessun jdk: lancia 'make setup')"
+
+## publish: build + pubblica su Modrinth e come release GitHub (ARGS="--dry-run")
+.PHONY: publish
+publish: build
+	@python3 tools/publish.py $(ARGS)

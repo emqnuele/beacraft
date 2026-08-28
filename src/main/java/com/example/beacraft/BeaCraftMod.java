@@ -1,43 +1,42 @@
 package com.example.beacraft;
 
-import net.fabricmc.api.ModInitializer;
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 
-public class BeaCraftMod implements ModInitializer {
+public class BeaCraftMod implements ClientModInitializer {
     public static final String MOD_ID = "beacraft";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+    // bumped whenever the shape of the json on the wire changes. the agent
+    // refuses to drive a mod whose protocol it does not know, which is the
+    // whole point: a stale jar used to just answer nothing and time out.
+    public static final int PROTOCOL_VERSION = 1;
+
+    private static final Gson GSON = new Gson();
+
     private SimpleWebSocketServer server;
 
     private int tickCounter = 0;
     private boolean automationEnabled = false;
 
     @Override
-    public void onInitialize() {
-        LOGGER.info("Initializing BeaCraft Mod...");
+    public void onInitializeClient() {
+        LOGGER.info("Initializing BeaCraft " + modVersion() + " on Minecraft " + gameVersion());
 
         startWebSocketServer();
 
         // Bea's ears: without this she can write in game chat but never read it
-        try {
-            ChatListener.register();
-        } catch (NoClassDefFoundError e) {
-            LOGGER.error("ClientReceiveMessageEvents not found: in-game chat will not be heard.");
-        }
+        ChatListener.register();
 
-        // Register Client Tick
-        // Note: For a strictly correct Fabric mod, client-specific code should be in a
-        // ClientModInitializer
-        // but for this specific Agent project, we bind it here assuming
-        // Singleplayer/Local usage.
-        try {
-            net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK
-                    .register(this::onClientTick);
-        } catch (NoClassDefFoundError e) {
-            LOGGER.error("ClientTickEvents not found. Are you running on a Server without Fabric API?");
-        }
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK
+                .register(this::onClientTick);
     }
 
     private void onClientTick(net.minecraft.client.MinecraftClient client) {
@@ -123,19 +122,59 @@ public class BeaCraftMod implements ModInitializer {
     }
 
     private void startWebSocketServer() {
-        int port = 8080;
+        // Loopback only by default. This socket can drive the minecraft client:
+        // bound to 0.0.0.0 it lets anyone on the same network play as Bea, with
+        // no authentication whatsoever. The brain runs on this machine.
+        BeaCraftConfig config = BeaCraftConfig.load();
         try {
-            // Loopback only. This socket can drive the minecraft client: bound to
-            // 0.0.0.0 it let anyone on the same network play as Bea, with no
-            // authentication whatsoever. The brain runs on this machine.
-            String host = System.getProperty("beacraft.host", "127.0.0.1");
-            server = new SimpleWebSocketServer(new InetSocketAddress(host, port));
+            server = new SimpleWebSocketServer(
+                    new InetSocketAddress(config.host(), config.port()), handshake());
             server.setReuseAddr(true);
             server.start();
-            LOGGER.info("WebSocket Server started on " + host + ":" + port);
+            LOGGER.info("WebSocket Server starting on " + config.host() + ":" + config.port());
             ActionManager.setServer(server);
         } catch (Exception e) {
-            LOGGER.error("Failed to start WebSocket server on port " + port, e);
+            LOGGER.error("Failed to start WebSocket server on " + config.host() + ":" + config.port(), e);
         }
+    }
+
+    /**
+     * What the mod says about itself the moment an agent connects.
+     *
+     * Without this a two month old jar is indistinguishable from a current one:
+     * it connects, answers nothing to half the commands, and every action times
+     * out sixty seconds later with no explanation.
+     */
+    private String handshake() {
+        JsonObject json = new JsonObject();
+        json.addProperty("status", "CONNECTED");
+        json.addProperty("message", "Welcome to BeaCraft");
+        json.addProperty("protocol", PROTOCOL_VERSION);
+        json.addProperty("mod_version", modVersion());
+        json.addProperty("mc_version", gameVersion());
+
+        JsonArray actions = new JsonArray();
+        for (String action : ActionManager.knownActions()) {
+            actions.add(action);
+        }
+        json.add("actions", actions);
+
+        return GSON.toJson(json);
+    }
+
+    private static String modVersion() {
+        return versionOf(MOD_ID);
+    }
+
+    private static String gameVersion() {
+        return versionOf("minecraft");
+    }
+
+    // asked of the loader rather than of minecraft: no mapping to break when
+    // the mod is loaded, wrongly, on another game version
+    private static String versionOf(String modId) {
+        return FabricLoader.getInstance().getModContainer(modId)
+                .map(container -> container.getMetadata().getVersion().getFriendlyString())
+                .orElse("unknown");
     }
 }

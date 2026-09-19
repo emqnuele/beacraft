@@ -1,12 +1,12 @@
 # BeaCraft
 
-Fabric client mod for Minecraft `1.21.1` that exposes a local WebSocket server
+Fabric client mod for Minecraft `26.2` that exposes a local WebSocket server
 and executes AI-driven actions ("skills") in game — a WebSocket-driven agent
 controller.
 
 - **Author:** `emqnuele`
-- **Version:** `1.0.0`
-- **Minecraft:** `1.21.1` · **Loader:** Fabric · **Java:** `21`
+- **Version:** `2.0.0`
+- **Minecraft:** `26.2` · **Loader:** Fabric · **Java:** `25`
 
 ## Quick start
 
@@ -27,6 +27,7 @@ Run `make help` to see every available command.
 | `make setup`     | Provision the portable JDK 21 (skipped if present)      |
 | `make compile`   | Compile classes only                                    |
 | `make test`      | Run the unit tests (pathfinding)                        |
+| `make baritone-api` | Rebuild the Baritone API jar in `libs/` (compile only) |
 | `make build`     | Full build + remapped publishable jar                   |
 | `make jar`       | Print the path of the publishable jar                   |
 | `make run`       | Launch the Fabric client with the mod loaded            |
@@ -46,8 +47,29 @@ The output mod jar is in `build/libs/` (the one **without** the `-sources` or
 - `*Manager` — passive/background systems (auto-eat, self-preservation, anti-stuck…).
 - `utils/` — pathfinding, rotation math, inventory tracking, screenshots.
 
-The pathfinder talks to a `WorldOracle` rather than to `MinecraftClient`, so the
-search is covered by unit tests that run without launching the game: `make test`.
+The pathfinder talks to a `WorldOracle` rather than to `Minecraft`, so the search
+is covered by unit tests that run without launching the game: `make test`.
+
+## Baritone (optional)
+
+BeaCraft plans its own routes and needs nothing else. If the player installs
+[Baritone](https://github.com/MeteorDevelopment/baritone) as a separate mod,
+BeaCraft will use it — nothing of Baritone is bundled, and the mod builds and
+runs exactly the same without it.
+
+| `config/beacraft.json` → `baritoneMode` | What happens |
+|---|---|
+| `full` (default) | Baritone plans **and** walks. Parkour and its other movements are available. Its look-noise is off and `freeLook` is on, so Bea's head is still Bea's. |
+| `plan` | Baritone plans, BeaCraft's own skills do the walking. Only moves those skills can perform are allowed, so no parkour. |
+| `off` | BeaCraft's own A*, as if Baritone were not installed. |
+
+Switch it in game with `/beacraft baritone off\|plan\|full`, and `/beacraft
+baritone` on its own reports what is active. Baritone's path and goal lines are
+off unless `baritoneDebugRender` is set.
+
+Baritone is LGPL-3.0 and BeaCraft is MIT. Since Baritone is never shipped here —
+the player installs it, and `libs/baritone-api-*.jar` is compile-only — the two
+stay comfortably apart. Rebuild that jar with `make baritone-api`.
 
 ## Runtime behavior
 

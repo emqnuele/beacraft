@@ -25,12 +25,29 @@ public final class BeaCraftConfig {
     public static final String DEFAULT_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 8080;
 
+    public static final String DEFAULT_BARITONE_MODE = "full";
+    public static final boolean DEFAULT_BARITONE_DEBUG_RENDER = false;
+
     private final String host;
     private final int port;
+    private final String baritoneMode;
+    private final boolean baritoneDebugRender;
 
-    private BeaCraftConfig(String host, int port) {
+    private BeaCraftConfig(String host, int port, String baritoneMode, boolean baritoneDebugRender) {
         this.host = host;
         this.port = port;
+        this.baritoneMode = baritoneMode;
+        this.baritoneDebugRender = baritoneDebugRender;
+    }
+
+    /** off, plan or full: how much of the walking Baritone is allowed to do. */
+    public String baritoneMode() {
+        return baritoneMode;
+    }
+
+    /** Baritone's path and goal lines on screen. Off: this is a bot, not a demo. */
+    public boolean baritoneDebugRender() {
+        return baritoneDebugRender;
     }
 
     public String host() {
@@ -45,6 +62,8 @@ public final class BeaCraftConfig {
         Path path = FabricLoader.getInstance().getConfigDir().resolve("beacraft.json");
         String host = DEFAULT_HOST;
         int port = DEFAULT_PORT;
+        String baritoneMode = DEFAULT_BARITONE_MODE;
+        boolean baritoneDebugRender = DEFAULT_BARITONE_DEBUG_RENDER;
 
         if (Files.exists(path)) {
             try {
@@ -56,25 +75,34 @@ public final class BeaCraftConfig {
                     if (json.has("port")) {
                         port = json.get("port").getAsInt();
                     }
+                    if (json.has("baritoneMode")) {
+                        baritoneMode = json.get("baritoneMode").getAsString();
+                    }
+                    if (json.has("baritoneDebugRender")) {
+                        baritoneDebugRender = json.get("baritoneDebugRender").getAsBoolean();
+                    }
                 }
             } catch (Exception e) {
                 LOGGER.error("Could not read " + path + ", falling back to defaults.", e);
             }
         } else {
-            write(path, host, port);
+            write(path, host, port, baritoneMode, baritoneDebugRender);
         }
 
         // the property still wins: it is how you run two clients on one machine
         host = System.getProperty("beacraft.host", host);
         port = Integer.getInteger("beacraft.port", port);
 
-        return new BeaCraftConfig(host, port);
+        return new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender);
     }
 
-    private static void write(Path path, String host, int port) {
+    private static void write(Path path, String host, int port, String baritoneMode,
+            boolean baritoneDebugRender) {
         JsonObject json = new JsonObject();
         json.addProperty("host", host);
         json.addProperty("port", port);
+        json.addProperty("baritoneMode", baritoneMode);
+        json.addProperty("baritoneDebugRender", baritoneDebugRender);
         try {
             Files.createDirectories(path.getParent());
             Files.writeString(path, GSON.toJson(json));

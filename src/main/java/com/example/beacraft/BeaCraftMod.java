@@ -34,6 +34,7 @@ public class BeaCraftMod implements ClientModInitializer {
 
         // Bea's ears: without this she can write in game chat but never read it
         ChatListener.register();
+        BeaCraftCommand.register();
 
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK
                 .register(this::onClientTick);
@@ -126,6 +127,10 @@ public class BeaCraftMod implements ClientModInitializer {
         // bound to 0.0.0.0 it lets anyone on the same network play as Bea, with
         // no authentication whatsoever. The brain runs on this machine.
         BeaCraftConfig config = BeaCraftConfig.load();
+        com.example.beacraft.utils.Planners.configure(
+                com.example.beacraft.utils.Planners.Mode.parse(config.baritoneMode(),
+                        com.example.beacraft.utils.Planners.Mode.FULL),
+                config.baritoneDebugRender());
         try {
             server = new SimpleWebSocketServer(
                     new InetSocketAddress(config.host(), config.port()), handshake());
@@ -152,6 +157,8 @@ public class BeaCraftMod implements ClientModInitializer {
         json.addProperty("protocol", PROTOCOL_VERSION);
         json.addProperty("mod_version", modVersion());
         json.addProperty("mc_version", gameVersion());
+        json.addProperty("planner", com.example.beacraft.utils.Planners.activeName());
+        json.addProperty("baritone_installed", com.example.beacraft.utils.Planners.baritoneInstalled());
 
         JsonArray actions = new JsonArray();
         for (String action : ActionManager.knownActions()) {

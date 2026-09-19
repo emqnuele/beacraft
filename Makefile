@@ -62,6 +62,19 @@ compile: setup
 test: setup
 	@$(GRADLEW) test
 
+## baritone-api: ricompila il jar dell'API di Baritone in libs/ (serve solo per compilare)
+.PHONY: baritone-api
+baritone-api: setup
+	@mcv=$$(grep -E '^minecraft_version=' gradle.properties | cut -d= -f2 | tr -d '\r'); \
+	tmp=$$(mktemp -d); \
+	echo ">> clono baritone branch $$mcv..."; \
+	git clone --depth 1 --branch "$$mcv" https://github.com/MeteorDevelopment/baritone.git "$$tmp/baritone" >/dev/null 2>&1 || { echo "nessun branch $$mcv su MeteorDevelopment/baritone"; exit 1; }; \
+	( cd "$$tmp/baritone" && JAVA_HOME="$(JAVA_HOME)" ./gradlew apiClasses --console=plain >/dev/null ) || { echo "build di baritone fallita"; exit 1; }; \
+	mkdir -p libs; \
+	"$(JAVA_HOME)/bin/jar" --create --file "libs/baritone-api-$$mcv.jar" -C "$$tmp/baritone/build/classes/java/api" .; \
+	rm -rf "$$tmp"; \
+	echo ">> libs/baritone-api-$$mcv.jar pronto"
+
 ## build: build completa + jar remappato della mod
 .PHONY: build
 build: setup

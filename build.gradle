@@ -20,6 +20,11 @@ dependencies {
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 
+	// Baritone is optional at runtime and never shipped: compileOnly means the
+	// API is here to compile against and nothing of it ends up in our jar.
+	// Rebuild the jar with: make baritone-api
+	compileOnly files("libs/baritone-api-${project.minecraft_version}.jar")
+
 	// WebSocket Library
 	implementation "org.java-websocket:Java-WebSocket:1.5.4"
 	include "org.java-websocket:Java-WebSocket:1.5.4"

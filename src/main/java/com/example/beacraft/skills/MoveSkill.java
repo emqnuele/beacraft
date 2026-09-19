@@ -1,11 +1,11 @@
 package com.example.beacraft.skills;
 
 import net.minecraft.core.registries.BuiltInRegistries;
-import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.PathNode;
 import com.example.beacraft.utils.PathOptions;
+import com.example.beacraft.utils.PathPlanner;
 import com.example.beacraft.utils.PathResult;
-import com.example.beacraft.utils.Pathfinder;
+import com.example.beacraft.utils.Planners;
 import com.example.beacraft.utils.RotationUtils;
 import com.google.gson.JsonObject;
 import net.minecraft.world.level.block.state.BlockState;
@@ -24,6 +24,8 @@ public class MoveSkill implements Skill {
     private enum State {
         CALCULATING,
         FOLLOWING,
+        /** Baritone is doing the walking; we keep our hands off the keys. */
+        HANDED_OVER,
         FINISHED
     }
 
@@ -48,6 +50,8 @@ public class MoveSkill implements Skill {
     private int replans = 0;
     private double closestApproach = Double.MAX_VALUE;
     private PathResult.Status lastStatus = PathResult.Status.FAILED;
+    private PathPlanner planner;
+    private boolean planRequested = false;
 
     private String result = "SUCCESS";
 
@@ -58,6 +62,7 @@ public class MoveSkill implements Skill {
         this.replans = 0;
         this.closestApproach = Double.MAX_VALUE;
         this.lastStatus = PathResult.Status.FAILED;
+        this.planRequested = false;
         if (params.has("x") && params.has("y") && params.has("z")) {
             double x = params.get("x").getAsDouble();
             double y = params.get("y").getAsDouble();
@@ -172,12 +177,21 @@ public class MoveSkill implements Skill {
 
         switch (state) {
             case CALCULATING:
-                PathOptions options = new PathOptions(true, allowPillaring, allowBridging,
-                        PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
-                PathResult plan = Pathfinder.findPath(client.player.blockPosition(), targetPos,
-                        new MinecraftWorldOracle(client), options);
+                if (!planRequested) {
+                    PathOptions options = new PathOptions(true, allowPillaring, allowBridging,
+                            PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
+                    planner = Planners.forClient(client);
+                    planner.request(client.player.blockPosition(), targetPos, options);
+                    planRequested = true;
+                }
+
+                PathResult plan = planner.poll();
+                if (plan == null) {
+                    return; // still being worked out; Baritone takes a few ticks
+                }
+                planRequested = false;
                 this.lastStatus = plan.status();
-                LOGGER.info("Path to " + targetPos + ": " + plan.status() + ", " + plan.nodes().size()
+                LOGGER.info("Path to " + targetPos + " via " + planner.name() + ": " + plan.status() + ", " + plan.nodes().size()
                         + " steps, " + plan.nodesEvaluated() + " nodes considered");
 
                 if (!plan.isUsable()) {
@@ -189,7 +203,7 @@ public class MoveSkill implements Skill {
                 this.partialPath = plan.status() == PathResult.Status.PARTIAL;
                 this.currentPath = plan.nodes();
                 this.pathIndex = 0;
-                this.state = State.FOLLOWING;
+                this.state = planner.walksByItself() ? State.HANDED_OVER : State.FOLLOWING;
                 this.lastPos = client.player.position();
                 this.stuckTicks = 0;
                 break;
@@ -204,11 +218,19 @@ public class MoveSkill implements Skill {
                     // drop whatever the old path had us doing, it is about to change
                     stopSubSkill(client);
                     state = State.CALCULATING;
+                    planRequested = false;
                     return;
                 }
 
                 PathNode targetNode = currentPath.get(pathIndex);
                 executeNode(targetNode, client);
+                break;
+
+            case HANDED_OVER:
+                if (planner.stillWalking()) {
+                    return;
+                }
+                reachedEndOfPath(client);
                 break;
 
             case FINISHED:
@@ -241,6 +263,7 @@ public class MoveSkill implements Skill {
             LOGGER.info("Partial path ended " + String.format("%.1f", distance)
                     + " blocks out, replanning (" + replans + "/" + MAX_REPLANS + ")");
             state = State.CALCULATING;
+            planRequested = false;
             return;
         }
 
@@ -522,6 +545,10 @@ public class MoveSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
+        if (planner != null) {
+            planner.cancel();
+        }
+        planRequested = false;
         stopSubSkill(client);
         finished();
     }
@@ -541,6 +568,7 @@ public class MoveSkill implements Skill {
         }
         json.addProperty("path_length", (currentPath != null) ? currentPath.size() : 0);
         json.addProperty("path_status", lastStatus.name());
+        json.addProperty("planner", Planners.activeName());
         json.addProperty("replans", replans);
         json.addProperty("message", describeOutcome());
         return json;

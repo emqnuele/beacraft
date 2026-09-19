@@ -4,7 +4,7 @@
 .ONESHELL:
 SHELL := /bin/bash
 
-JAVA_VERSION := 21
+JAVA_VERSION := $(shell grep -E '^java_version=' gradle.properties | cut -d= -f2 | tr -d '\r')
 JDK_DIR      := $(CURDIR)/.jdk
 JAVA_HOME    := $(JDK_DIR)/current
 JAVA         := $(JAVA_HOME)/bin/java
@@ -26,8 +26,13 @@ help:
 .PHONY: setup
 setup:
 	@if [ -x "$(JAVA)" ]; then \
-		echo "JDK gia' presente: $$( "$(JAVA)" -version 2>&1 | head -1 )"; \
-		exit 0; \
+		have=$$( "$(JAVA)" -version 2>&1 | head -1 | sed -E 's/.*"([0-9]+).*/\1/' ); \
+		if [ "$$have" = "$(JAVA_VERSION)" ]; then \
+			echo "JDK gia' presente: $$( "$(JAVA)" -version 2>&1 | head -1 )"; \
+			exit 0; \
+		fi; \
+		echo ">> il JDK locale e' $$have ma serve $(JAVA_VERSION), riscarico..."; \
+		rm -rf "$(JDK_DIR)"; \
 	fi
 	@echo ">> nessun JDK locale, scarico Temurin $(JAVA_VERSION) portabile..."
 	@os=$$(uname -s); arch=$$(uname -m); \

@@ -1,14 +1,14 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 
 public interface Skill {
-    void start(JsonObject params, MinecraftClient client);
+    void start(JsonObject params, Minecraft client);
 
-    void tick(MinecraftClient client);
+    void tick(Minecraft client);
 
-    void stop(MinecraftClient client);
+    void stop(Minecraft client);
 
     boolean isFinished();
 

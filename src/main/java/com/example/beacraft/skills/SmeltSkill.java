@@ -3,11 +3,11 @@ package com.example.beacraft.skills;
 import com.example.beacraft.utils.SmartBlockMatcher;
 import com.example.beacraft.ActionManager;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.screen.FurnaceScreenHandler;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.inventory.FurnaceMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,8 +22,8 @@ public class SmeltSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
-        if (client.player == null || !(client.player.currentScreenHandler instanceof FurnaceScreenHandler)) {
+    public void start(JsonObject params, Minecraft client) {
+        if (client.player == null || !(client.player.containerMenu instanceof FurnaceMenu)) {
             LOGGER.warn("SmeltSkill failed: Furnace GUI not open.");
             result = "FAILURE_GUI_NOT_OPEN";
             finished = true;
@@ -40,11 +40,11 @@ public class SmeltSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
-        if (!(client.player.currentScreenHandler instanceof FurnaceScreenHandler)) {
+        if (!(client.player.containerMenu instanceof FurnaceMenu)) {
             LOGGER.warn("GUI Closed unexpectedly.");
             result = "FAILURE_GUI_LOST";
             finished = true;
@@ -56,8 +56,8 @@ public class SmeltSkill implements Skill {
             return;
         }
 
-        FurnaceScreenHandler handler = (FurnaceScreenHandler) client.player.currentScreenHandler;
-        int syncId = handler.syncId;
+        FurnaceMenu handler = (FurnaceMenu) client.player.containerMenu;
+        int syncId = handler.containerId;
 
         // Sequence:
         // 0. Collect Output (if any)
@@ -69,11 +69,11 @@ public class SmeltSkill implements Skill {
         try {
             switch (step) {
                 case 0: // Check Output Slot (2)
-                    ItemStack output = handler.getSlot(2).getStack();
+                    ItemStack output = handler.getSlot(2).getItem();
                     if (!output.isEmpty()) {
                         LOGGER.info("Collecting output: " + output.getItem());
                         // Shift-click output is safe and standard for clearing result
-                        client.interactionManager.clickSlot(syncId, 2, 0, SlotActionType.QUICK_MOVE, client.player);
+                        client.gameMode.handleContainerInput(syncId, 2, 0, ContainerInput.QUICK_MOVE, client.player);
                         timer = 10;
                     }
                     step++;
@@ -82,7 +82,7 @@ public class SmeltSkill implements Skill {
                 case 1: // Load Input Slot (0)
                     if (inputItem != null) {
                         // Current Input Slot item
-                        ItemStack currentInput = handler.getSlot(0).getStack();
+                        ItemStack currentInput = handler.getSlot(0).getItem();
                         // If slot already has different item, or we need to top up
                         // Precise Logic:
                         // 1. Find item in Inv
@@ -95,7 +95,7 @@ public class SmeltSkill implements Skill {
                             LOGGER.info("Moving " + inputItem + " from " + slotToMove + " to Input (0)");
 
                             // 1. Pick up from Inventory
-                            client.interactionManager.clickSlot(syncId, slotToMove, 0, SlotActionType.PICKUP,
+                            client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
                                     client.player);
 
                             // 2. Place in Input (0)
@@ -109,13 +109,13 @@ public class SmeltSkill implements Skill {
                             // But for simplicity, let's try sending immediate sequence.
                             // Actually, let's use a sub-state or just do it.
 
-                            client.interactionManager.clickSlot(syncId, 0, 0, SlotActionType.PICKUP, client.player);
+                            client.gameMode.handleContainerInput(syncId, 0, 0, ContainerInput.PICKUP, client.player);
 
                             // 3. Use the original slot to put back whatever we swapped (if any)
                             // If cursor is not empty (we swapped), put it back.
-                            ItemStack cursor = client.player.currentScreenHandler.getCursorStack();
+                            ItemStack cursor = client.player.containerMenu.getCarried();
                             if (!cursor.isEmpty()) {
-                                client.interactionManager.clickSlot(syncId, slotToMove, 0, SlotActionType.PICKUP,
+                                client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
                                         client.player);
                             }
 
@@ -137,14 +137,14 @@ public class SmeltSkill implements Skill {
                             LOGGER.info("Moving " + fuelItem + " from " + slotToMove + " to Fuel (1)");
 
                             // 1. Pick up
-                            client.interactionManager.clickSlot(syncId, slotToMove, 0, SlotActionType.PICKUP,
+                            client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
                                     client.player);
                             // 2. Place in Fuel (1)
-                            client.interactionManager.clickSlot(syncId, 1, 0, SlotActionType.PICKUP, client.player);
+                            client.gameMode.handleContainerInput(syncId, 1, 0, ContainerInput.PICKUP, client.player);
                             // 3. Return swap
-                            ItemStack cursor = client.player.currentScreenHandler.getCursorStack();
+                            ItemStack cursor = client.player.containerMenu.getCarried();
                             if (!cursor.isEmpty()) {
-                                client.interactionManager.clickSlot(syncId, slotToMove, 0, SlotActionType.PICKUP,
+                                client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
                                         client.player);
                             }
 
@@ -171,12 +171,12 @@ public class SmeltSkill implements Skill {
         }
     }
 
-    private int findSlotWithItem(FurnaceScreenHandler handler, String itemId) {
+    private int findSlotWithItem(FurnaceMenu handler, String itemId) {
         // Search Player Inventory Slots (3 to 38)
         for (int i = 3; i < handler.slots.size(); i++) {
-            ItemStack s = handler.getSlot(i).getStack();
+            ItemStack s = handler.getSlot(i).getItem();
             if (!s.isEmpty()) {
-                String id = Registries.ITEM.getId(s.getItem()).toString();
+                String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
                 if (SmartBlockMatcher.countsAs(id, itemId)) {
                     return i;
                 }
@@ -186,7 +186,7 @@ public class SmeltSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         finished = true;
     }
 

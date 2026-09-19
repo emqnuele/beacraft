@@ -1,12 +1,13 @@
 package com.example.beacraft.skills;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import com.google.gson.JsonObject;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,7 +31,7 @@ public class MineSkill implements Skill {
     private MoveSkill moveSkill;
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (params.has("x") && params.has("y") && params.has("z")) {
             // Robust parsing: use getAsDouble() to handle ints, floats, and numeric strings
             // like "83.0"
@@ -48,13 +49,13 @@ public class MineSkill implements Skill {
             blocksMined = 0;
 
             client.execute(() -> {
-                if (client.player == null || client.world == null) {
+                if (client.player == null || client.level == null) {
                     stop(client);
                     return;
                 }
 
-                BlockState startState = client.world.getBlockState(startPos);
-                String blockName = net.minecraft.registry.Registries.BLOCK.getId(startState.getBlock()).getPath();
+                BlockState startState = client.level.getBlockState(startPos);
+                String blockName = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(startState.getBlock()).getPath();
 
                 // Determine if we should vein mine
                 boolean isVeinType = blockName.endsWith("_ore") || blockName.endsWith("_log");
@@ -76,7 +77,7 @@ public class MineSkill implements Skill {
         }
     }
 
-    private void bfsVein(MinecraftClient client, BlockPos start, BlockState targetState) {
+    private void bfsVein(Minecraft client, BlockPos start, BlockState targetState) {
         java.util.Queue<BlockPos> searchQ = new java.util.LinkedList<>();
         searchQ.add(start);
         visited.add(start);
@@ -87,7 +88,7 @@ public class MineSkill implements Skill {
         int maxBlocks = 200; // Increased limit for large trees/veins
         int count = 1;
 
-        String targetId = net.minecraft.registry.Registries.BLOCK.getId(targetState.getBlock()).getPath();
+        String targetId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(targetState.getBlock()).getPath();
         String targetBase = getBaseName(targetId);
 
         while (!searchQ.isEmpty() && count < maxBlocks) {
@@ -100,10 +101,10 @@ public class MineSkill implements Skill {
                         if (dx == 0 && dy == 0 && dz == 0)
                             continue;
 
-                        BlockPos neighbor = current.add(dx, dy, dz);
+                        BlockPos neighbor = current.offset(dx, dy, dz);
                         if (!visited.contains(neighbor)) {
-                            BlockState nState = client.world.getBlockState(neighbor);
-                            String nId = net.minecraft.registry.Registries.BLOCK.getId(nState.getBlock()).getPath();
+                            BlockState nState = client.level.getBlockState(neighbor);
+                            String nId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(nState.getBlock()).getPath();
 
                             boolean match = false;
 
@@ -154,7 +155,7 @@ public class MineSkill implements Skill {
         return blocksMined;
     }
 
-    private void nextTarget(MinecraftClient client) {
+    private void nextTarget(Minecraft client) {
         if (miningQueue.isEmpty()) {
             stop(client);
             LOGGER.info("Mining sequence complete.");
@@ -177,14 +178,14 @@ public class MineSkill implements Skill {
 
         // Auto-equip tool for new target
         client.execute(() -> {
-            if (client.player == null || client.world == null)
+            if (client.player == null || client.level == null)
                 return;
-            BlockState state = client.world.getBlockState(currentTarget);
+            BlockState state = client.level.getBlockState(currentTarget);
             if (!state.isAir()) {
                 int bestSlot = -1;
                 float bestSpeed = 1.0f;
                 for (int i = 0; i < 9; i++) {
-                    ItemStack stack = client.player.getInventory().getStack(i);
+                    ItemStack stack = client.player.getInventory().getItem(i);
                     float speed = stack.getMiningSpeedMultiplier(state);
                     if (speed > bestSpeed) {
                         bestSpeed = speed;
@@ -192,14 +193,14 @@ public class MineSkill implements Skill {
                     }
                 }
                 if (bestSlot != -1) {
-                    client.player.getInventory().selectedSlot = bestSlot;
+                    client.player.getInventory().getSelectedSlot() = bestSlot;
                 }
             }
         });
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         state = State.FINISHED;
         currentTarget = null;
         miningQueue.clear();
@@ -209,22 +210,22 @@ public class MineSkill implements Skill {
             moveSkill = null;
         }
         if (client.options != null) {
-            client.options.attackKey.setPressed(false);
-            client.options.forwardKey.setPressed(false);
-            client.options.jumpKey.setPressed(false);
+            client.options.keyAttack.setDown(false);
+            client.options.keyUp.setDown(false);
+            client.options.keyJump.setDown(false);
         }
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == State.FINISHED || currentTarget == null || client.player == null)
             return;
 
         // Verify target is still valid (not air already - maybe broken by someone else
         // or lag)
-        if (client.world.getBlockState(currentTarget).isAir()) {
+        if (client.level.getBlockState(currentTarget).isAir()) {
             // Stop attacking just in case
-            client.options.attackKey.setPressed(false);
+            client.options.keyAttack.setDown(false);
 
             // Increment count as we successfully cleared it (or it's gone)
             blocksMined++;
@@ -234,7 +235,7 @@ public class MineSkill implements Skill {
             return;
         }
 
-        double distanceSq = client.player.getPos().squaredDistanceTo(Vec3d.ofCenter(currentTarget));
+        double distanceSq = client.player.position().distanceToSqr(Vec3.atCenterOf(currentTarget));
 
         // Logical flow:
         // 1. If we are navigating, tick the move skill.
@@ -253,8 +254,8 @@ public class MineSkill implements Skill {
                     moveSkill = null;
                     state = State.MINING;
                     // Stop any residual movement keys
-                    client.options.forwardKey.setPressed(false);
-                    client.options.jumpKey.setPressed(false);
+                    client.options.keyUp.setDown(false);
+                    client.options.keyJump.setDown(false);
                 }
             } else {
                 // Should not happen, but recover
@@ -299,8 +300,8 @@ public class MineSkill implements Skill {
         double noiseX = Math.sin(time / 800.0) * 0.05;
         double noiseY = Math.cos(time / 600.0) * 0.05;
 
-        Vec3d pPos = client.player.getPos();
-        Vec3d eyes = pPos.add(0, client.player.getEyeHeight(client.player.getPose()), 0);
+        Vec3 pPos = client.player.position();
+        Vec3 eyes = pPos.add(0, client.player.getEyeHeight(client.player.getPose()), 0);
 
         // Determine visible face center
         // Heuristic: Find center of face normal that opposes the look vector (roughly)
@@ -367,38 +368,38 @@ public class MineSkill implements Skill {
         float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
         float targetPitch = (float) -Math.toDegrees(Math.atan2(dy, dist2d));
 
-        float currentYaw = client.player.getYaw();
+        float currentYaw = client.player.getYRot();
         // Slower smoothing for mining (Focusing) -> 8.0f
-        client.player.setYaw(com.example.beacraft.utils.RotationUtils.smoothAngle(currentYaw, targetYaw, 8.0f));
+        client.player.setYRot(com.example.beacraft.utils.RotationUtils.smoothAngle(currentYaw, targetYaw, 8.0f));
 
-        float currentPitch = client.player.getPitch();
-        client.player.setPitch(com.example.beacraft.utils.RotationUtils.smoothAngle(currentPitch, targetPitch, 8.0f));
+        float currentPitch = client.player.getXRot();
+        client.player.setXRot(com.example.beacraft.utils.RotationUtils.smoothAngle(currentPitch, targetPitch, 8.0f));
 
-        client.options.attackKey.setPressed(true);
+        client.options.keyAttack.setDown(true);
 
         // Note: We don't check for break completion here explicitly because the top
         // check handles it
     }
 
-    private BlockPos getBestStandingPosition(BlockPos target, MinecraftClient client) {
+    private BlockPos getBestStandingPosition(BlockPos target, Minecraft client) {
         // Try simple neighbors first (NSWE)
         BlockPos[] neighbors = {
                 target.north(), target.south(), target.east(), target.west(),
-                target.north().up(), target.south().up(), target.east().up(), target.west().up(),
-                target.north().down(), target.south().down(), target.east().down(), target.west().down()
+                target.north().above(), target.south().above(), target.east().above(), target.west().above(),
+                target.north().below(), target.south().below(), target.east().below(), target.west().below()
         };
 
         BlockPos best = null;
         double minDst = Double.MAX_VALUE;
-        Vec3d pPos = client.player.getPos();
+        Vec3 pPos = client.player.position();
 
         for (BlockPos p : neighbors) {
             // Check if p is passable (air) and p.up is passable
-            if (isPassable(p, client) && isPassable(p.up(), client)) {
+            if (isPassable(p, client) && isPassable(p.above(), client)) {
                 // Ideally check if p.down is solid (so we don't fall), but MoveSkill handles
                 // bridging/falling maybe?
                 // Let's prefer solid ground.
-                boolean hasGround = isSolid(p.down(), client);
+                boolean hasGround = isSolid(p.below(), client);
 
                 // Penalize non-ground spots slightly or rely on MoveSkill to bridge?
                 // For simplicity, let's just pick closest valid air spot. MoveSkill will figure
@@ -408,7 +409,7 @@ public class MineSkill implements Skill {
                 // It's safer to pick a spot supported by something.
 
                 if (hasGround) {
-                    double d = p.getSquaredDistance(pPos.x, pPos.y, pPos.z);
+                    double d = p.distSqr(pPos.x, pPos.y, pPos.z);
                     if (d < minDst) {
                         minDst = d;
                         best = p;
@@ -422,8 +423,8 @@ public class MineSkill implements Skill {
         // Or maybe just return a passable spot and hope for the best (bridging).
         if (best == null) {
             for (BlockPos p : neighbors) {
-                if (isPassable(p, client) && isPassable(p.up(), client)) {
-                    double d = p.getSquaredDistance(pPos.x, pPos.y, pPos.z);
+                if (isPassable(p, client) && isPassable(p.above(), client)) {
+                    double d = p.distSqr(pPos.x, pPos.y, pPos.z);
                     if (d < minDst) {
                         minDst = d;
                         best = p;
@@ -435,14 +436,14 @@ public class MineSkill implements Skill {
         return best;
     }
 
-    private boolean isPassable(BlockPos pos, MinecraftClient client) {
-        BlockState s = client.world.getBlockState(pos);
-        return s.getCollisionShape(client.world, pos).isEmpty();
+    private boolean isPassable(BlockPos pos, Minecraft client) {
+        BlockState s = client.level.getBlockState(pos);
+        return s.getCollisionShape(client.level, pos).isEmpty();
     }
 
-    private boolean isSolid(BlockPos pos, MinecraftClient client) {
-        BlockState s = client.world.getBlockState(pos);
-        return !s.getCollisionShape(client.world, pos).isEmpty();
+    private boolean isSolid(BlockPos pos, Minecraft client) {
+        BlockState s = client.level.getBlockState(pos);
+        return !s.getCollisionShape(client.level, pos).isEmpty();
     }
 
     @Override

@@ -3,11 +3,11 @@ package com.example.beacraft;
 import com.example.beacraft.skills.AttackSkill;
 import com.example.beacraft.skills.Skill;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.mob.Monster;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.util.math.Box;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,7 +25,7 @@ public class SelfPreservationManager {
     private static int lastHurtTime = 0;
     private static float lastHealth = 20.0f;
 
-    public static void reset(MinecraftClient client) {
+    public static void reset(Minecraft client) {
         threatQueue.clear();
         if (client != null && client.player != null) {
             lastHurtTime = client.player.hurtTime;
@@ -36,8 +36,8 @@ public class SelfPreservationManager {
         }
     }
 
-    public static void tick(MinecraftClient client) {
-        if (client.player == null || client.world == null) {
+    public static void tick(Minecraft client) {
+        if (client.player == null || client.level == null) {
             return;
         }
 
@@ -52,7 +52,7 @@ public class SelfPreservationManager {
         lastHealth = client.player.getHealth();
     }
 
-    private static void detectDamageAndIdentifyThreat(MinecraftClient client) {
+    private static void detectDamageAndIdentifyThreat(Minecraft client) {
         // Condition A: HurtTime rising edge (Visual/Engine indicator)
         boolean hurtTimeTrigger = client.player.hurtTime > 0 && client.player.hurtTime > lastHurtTime;
 
@@ -86,7 +86,7 @@ public class SelfPreservationManager {
         }
     }
 
-    private static void broadcastCombat(MinecraftClient client, Entity attacker, float damage, float health) {
+    private static void broadcastCombat(Minecraft client, Entity attacker, float damage, float health) {
         JsonObject json = new JsonObject();
         json.addProperty("type", "combat");
         json.addProperty("event", "hurt");
@@ -94,10 +94,10 @@ public class SelfPreservationManager {
         json.addProperty("health", health);
         json.addProperty("ts", System.currentTimeMillis() / 1000L);
 
-        if (attacker instanceof PlayerEntity) {
+        if (attacker instanceof Player) {
             json.addProperty("source", "player");
             JsonObject by = new JsonObject();
-            by.addProperty("uuid", attacker.getUuid().toString());
+            by.addProperty("uuid", attacker.getUUID().toString());
             by.addProperty("name", attacker.getName().getString());
             by.addProperty("distance", Math.round(attacker.distanceTo(client.player) * 10.0) / 10.0);
             json.add("by", by);
@@ -116,9 +116,9 @@ public class SelfPreservationManager {
         ActionManager.broadcast(json.toString());
     }
 
-    private static Entity getBestGuessAttacker(MinecraftClient client) {
+    private static Entity getBestGuessAttacker(Minecraft client) {
         // 1. Direct Engine Attribution
-        Entity attacker = client.player.getAttacker();
+        Entity attacker = client.player.getLastHurtByMob();
         if (attacker != null) {
             LOGGER.info("Engine identified attacker: " + attacker.getName().getString());
             if (isValidThreat(attacker, client.player)) {
@@ -129,8 +129,8 @@ public class SelfPreservationManager {
         // 2. Guilt by Proximity (Heuristic)
         // If engine failed, assume the closest Hostile Mob or Player is the culprit.
         // We only check a small radius (6 blocks).
-        Box searchBox = client.player.getBoundingBox().expand(6.0, 4.0, 6.0);
-        List<Entity> nearby = client.world.getOtherEntities(client.player, searchBox);
+        AABB searchBox = client.player.getBoundingBox().expand(6.0, 4.0, 6.0);
+        List<Entity> nearby = client.level.getOtherEntities(client.player, searchBox);
 
         Entity bestCandidate = null;
         double closestDist = 999.0;
@@ -156,7 +156,7 @@ public class SelfPreservationManager {
         return bestCandidate;
     }
 
-    private static void handleValidThreat(MinecraftClient client, Entity attacker, float damageTaken) {
+    private static void handleValidThreat(Minecraft client, Entity attacker, float damageTaken) {
         // Add to queue if not already present (prevent spamming)
         if (!threatQueue.contains(attacker.getId())) {
             LOGGER.info("SelfPreservation: Logic Identified Threat: " + attacker.getName().getString() + " [ID: "
@@ -175,7 +175,7 @@ public class SelfPreservationManager {
         }
     }
 
-    private static boolean isValidThreat(Entity attacker, PlayerEntity player) {
+    private static boolean isValidThreat(Entity attacker, Player player) {
         if (attacker == null)
             return false;
         if (!attacker.isAlive())
@@ -186,7 +186,7 @@ public class SelfPreservationManager {
         // Explicitly allowed types
         if (attacker instanceof Monster)
             return true;
-        if (attacker instanceof PlayerEntity)
+        if (attacker instanceof Player)
             return true;
 
         // Also allow generic MobEntity if they aren't purely passive?
@@ -200,13 +200,13 @@ public class SelfPreservationManager {
         return false;
     }
 
-    private static void processThreatQueue(MinecraftClient client) {
+    private static void processThreatQueue(Minecraft client) {
         if (threatQueue.isEmpty())
             return;
 
         // Peek the current target
         Integer targetId = threatQueue.peek();
-        Entity target = client.world.getEntityById(targetId);
+        Entity target = client.level.getEntity(targetId);
 
         // Cleanup: If threat is dead, gone, or too far -> Remove and Continue
         if (target == null || !target.isAlive() || target.distanceTo(client.player) > 20) {
@@ -229,7 +229,7 @@ public class SelfPreservationManager {
         triggerDefense(client, target, 0.0f);
     }
 
-    private static void triggerDefense(MinecraftClient client, Entity target, float associatedDamage) {
+    private static void triggerDefense(Minecraft client, Entity target, float associatedDamage) {
         LOGGER.warn("SelfPreservation: Engaging Emergency Defense -> " + target.getName().getString());
 
         // 1. JSON Notification (As per User Spec)

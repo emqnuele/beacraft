@@ -3,7 +3,7 @@ package com.example.beacraft;
 import com.example.beacraft.skills.*;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,7 +63,7 @@ public class ActionManager {
             LOGGER.info("Starting skill programmatically: " + newSkill.getClass().getSimpleName());
             currentSkill = newSkill;
             currentActionName = "programmatic_" + newSkill.getClass().getSimpleName();
-            currentSkill.start(params, MinecraftClient.getInstance());
+            currentSkill.start(params, Minecraft.getInstance());
         }
     }
 
@@ -171,7 +171,7 @@ public class ActionManager {
                     broadcast(DeathManager.getLastDeathInfo());
                     break;
                 case "request_screenshot":
-                    com.example.beacraft.utils.ScreenshotUtils.captureAndBroadcast(MinecraftClient.getInstance(),
+                    com.example.beacraft.utils.ScreenshotUtils.captureAndBroadcast(Minecraft.getInstance(),
                             server);
                     break;
                 case "chat":
@@ -200,7 +200,7 @@ public class ActionManager {
             if (newSkill != null) {
                 currentSkill = newSkill;
                 currentActionName = action;
-                currentSkill.start(params, MinecraftClient.getInstance());
+                currentSkill.start(params, Minecraft.getInstance());
             }
 
         } catch (Exception e) {
@@ -235,7 +235,7 @@ public class ActionManager {
 
     public static void stop(boolean silent) {
         if (currentSkill != null) {
-            currentSkill.stop(MinecraftClient.getInstance());
+            currentSkill.stop(Minecraft.getInstance());
             // Broadcast interrupted?
             if (server != null && !silent) {
                 server.broadcast("{\"status\": \"FINISHED\", \"action\": \"unknown\", \"result\": \"INTERRUPTED\"}");
@@ -246,13 +246,13 @@ public class ActionManager {
     }
 
     // Called every client tick (Main Thread)
-    public static void tick(MinecraftClient client) {
+    public static void tick(Minecraft client) {
         if (client.player == null)
             return;
 
         if (currentSkill != null) {
             idleTimer = 0; // Reset timer on activity
-            centerYaw = client.player.getYaw(); // Reset idle center
+            centerYaw = client.player.getYRot(); // Reset idle center
 
             currentSkill.tick(client);
             if (currentSkill.isFinished()) {
@@ -298,9 +298,9 @@ public class ActionManager {
     private static float idleTargetPitch = 0;
     private static final java.util.Random random = new java.util.Random();
 
-    private static void handleIdle(MinecraftClient client) {
-        float currentYaw = client.player.getYaw();
-        float currentPitch = client.player.getPitch();
+    private static void handleIdle(Minecraft client) {
+        float currentYaw = client.player.getYRot();
+        float currentPitch = client.player.getXRot();
 
         // 1. Detect User Input (Reset if significant change > 3 deg)
         // If the user takes control, we back off immediately.
@@ -367,8 +367,8 @@ public class ActionManager {
         newPitch += Math.sin(timeVar * 1.5f) * 0.15f; // Vertical breathing
         newYaw += Math.cos(timeVar * 0.8f) * 0.1f; // Slight sway
 
-        client.player.setYaw(newYaw);
-        client.player.setPitch(newPitch);
+        client.player.setYRot(newYaw);
+        client.player.setXRot(newPitch);
 
         lastYaw = newYaw;
         lastPitch = newPitch;

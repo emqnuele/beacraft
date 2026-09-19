@@ -1,10 +1,11 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.registry.Registries;
-import net.minecraft.registry.tag.BlockTags;
-import net.minecraft.util.Identifier;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.resources.Identifier;
 
 public class SmartBlockMatcher {
 
@@ -14,7 +15,7 @@ public class SmartBlockMatcher {
 
         String lowerQuery = query.toLowerCase().replace(" ", "_");
         Block block = state.getBlock();
-        Identifier id = Registries.BLOCK.getId(block);
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
 
         // 1. Direct ID match (substring)
         if (id.toString().contains(lowerQuery)) {
@@ -23,29 +24,29 @@ public class SmartBlockMatcher {
 
         // 2. Semantic Tag Matching
         if (lowerQuery.contains("wood") || lowerQuery.contains("log")) {
-            if (state.isIn(BlockTags.LOGS))
+            if (state.is(BlockTags.LOGS))
                 return true;
         }
 
         if (lowerQuery.contains("leaves")) {
-            if (state.isIn(BlockTags.LEAVES))
+            if (state.is(BlockTags.LEAVES))
                 return true;
         }
 
         if (lowerQuery.contains("stone")) {
-            return state.isIn(BlockTags.BASE_STONE_OVERWORLD) || id.getPath().contains("stone")
+            return state.is(BlockTags.BASE_STONE_OVERWORLD) || id.getPath().contains("stone")
                     || id.getPath().contains("cobble");
         }
 
         if (lowerQuery.contains("ore")) {
-            if (state.isIn(BlockTags.COAL_ORES) ||
-                    state.isIn(BlockTags.IRON_ORES) ||
-                    state.isIn(BlockTags.GOLD_ORES) ||
-                    state.isIn(BlockTags.DIAMOND_ORES) ||
-                    state.isIn(BlockTags.LAPIS_ORES) ||
-                    state.isIn(BlockTags.REDSTONE_ORES) ||
-                    state.isIn(BlockTags.EMERALD_ORES) ||
-                    state.isIn(BlockTags.COPPER_ORES)) {
+            if (state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE) ||
+                    state.is(BlockTags.IRON_ORES) ||
+                    state.is(BlockTags.GOLD_ORES) ||
+                    state.is(Blocks.DIAMOND_ORE) || state.is(Blocks.DEEPSLATE_DIAMOND_ORE) ||
+                    state.is(Blocks.LAPIS_ORE) || state.is(Blocks.DEEPSLATE_LAPIS_ORE) ||
+                    state.is(Blocks.REDSTONE_ORE) || state.is(Blocks.DEEPSLATE_REDSTONE_ORE) ||
+                    state.is(Blocks.EMERALD_ORE) || state.is(Blocks.DEEPSLATE_EMERALD_ORE) ||
+                    state.is(BlockTags.COPPER_ORES)) {
                 return true;
             }
             if (id.getPath().contains("_ore"))
@@ -53,15 +54,15 @@ public class SmartBlockMatcher {
         }
 
         if (lowerQuery.contains("dirt") || lowerQuery.contains("grass")) {
-            return state.isIn(BlockTags.DIRT) || id.getPath().contains("grass");
+            return state.is(BlockTags.DIRT) || id.getPath().contains("grass");
         }
 
         if (lowerQuery.contains("plank")) {
-            return state.isIn(BlockTags.PLANKS);
+            return state.is(BlockTags.PLANKS);
         }
 
         if (lowerQuery.contains("wool")) {
-            return state.isIn(BlockTags.WOOL);
+            return state.is(BlockTags.WOOL);
         }
 
         return false;

@@ -1,15 +1,16 @@
 package com.example.beacraft.skills;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import com.google.gson.JsonObject;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.component.DataComponentTypes;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
-import net.minecraft.screen.PlayerScreenHandler;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,7 +23,7 @@ public class EatSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         this.step = 0;
         this.timer = 0;
         this.eatTimer = 0;
@@ -32,7 +33,7 @@ public class EatSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
@@ -56,25 +57,25 @@ public class EatSkill implements Skill {
                     LOGGER.info("Found best food at slot " + bestFoodSlot);
 
                     // Equip logic
-                    // 36-44 is hotbar in ScreenHandler
+                    // 36-44 is hotbar in AbstractContainerMenu
                     if (bestFoodSlot >= 36 && bestFoodSlot <= 44) {
                         int hotbarSlot = bestFoodSlot - 36;
-                        if (client.player.getInventory().selectedSlot != hotbarSlot) {
-                            client.player.getInventory().selectedSlot = hotbarSlot;
-                            client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(hotbarSlot));
+                        if (client.player.getInventory().getSelectedSlot() != hotbarSlot) {
+                            client.player.getInventory().getSelectedSlot() = hotbarSlot;
+                            client.getConnection().send(new ServerboundSetCarriedItemPacket(hotbarSlot));
                         }
                     } else {
                         // Swap with current hotbar slot
-                        int currentHotbarSlot = client.player.getInventory().selectedSlot;
+                        int currentHotbarSlot = client.player.getInventory().getSelectedSlot();
                         int targetSlot = 36 + currentHotbarSlot;
-                        int syncId = client.player.playerScreenHandler.syncId;
+                        int syncId = client.player.inventoryMenu.containerId;
 
-                        client.interactionManager.clickSlot(syncId, bestFoodSlot, 0, SlotActionType.PICKUP,
+                        client.gameMode.handleContainerInput(syncId, bestFoodSlot, 0, ContainerInput.PICKUP,
                                 client.player);
-                        client.interactionManager.clickSlot(syncId, targetSlot, 0, SlotActionType.PICKUP,
+                        client.gameMode.handleContainerInput(syncId, targetSlot, 0, ContainerInput.PICKUP,
                                 client.player);
-                        if (!client.player.playerScreenHandler.getCursorStack().isEmpty()) {
-                            client.interactionManager.clickSlot(syncId, bestFoodSlot, 0, SlotActionType.PICKUP,
+                        if (!client.player.inventoryMenu.getCarried().isEmpty()) {
+                            client.gameMode.handleContainerInput(syncId, bestFoodSlot, 0, ContainerInput.PICKUP,
                                     client.player);
                         }
                     }
@@ -85,7 +86,7 @@ public class EatSkill implements Skill {
 
                 case 1: // Start eating
                     LOGGER.info("Starting to eat...");
-                    client.options.useKey.setPressed(true);
+                    client.options.keyUse.setDown(true);
                     // Food usage time varies, but 32 is standard.
                     // We can check item usage time if we want to be perfect, but 35 is safe.
                     eatTimer = 35;
@@ -95,12 +96,12 @@ public class EatSkill implements Skill {
                 case 2: // Wait for finish
                     if (eatTimer > 0) {
                         eatTimer--;
-                        if (!client.options.useKey.isPressed()) {
-                            client.options.useKey.setPressed(true);
+                        if (!client.options.keyUse.isDown()) {
+                            client.options.keyUse.setDown(true);
                         }
                     } else {
                         LOGGER.info("Finished eating.");
-                        client.options.useKey.setPressed(false);
+                        client.options.keyUse.setDown(false);
                         finished = true;
                     }
                     break;
@@ -108,17 +109,17 @@ public class EatSkill implements Skill {
 
         } catch (Exception e) {
             LOGGER.error("Error in EatSkill", e);
-            client.options.useKey.setPressed(false);
+            client.options.keyUse.setDown(false);
             result = "FAILURE_EXCEPTION";
             finished = true;
         }
     }
 
-    private int findBestFoodSlot(MinecraftClient client) {
+    private int findBestFoodSlot(Minecraft client) {
         int bestSlot = -1;
         int bestScore = -1;
 
-        PlayerScreenHandler handler = client.player.playerScreenHandler;
+        InventoryMenu handler = client.player.inventoryMenu;
         // Search slots 9 to 44 (Main Inventory + Hotbar) + 45 (Offhand)
         // Usually we iterate 9 to 44. Offhand is 45.
         // Let's include 45 just in case.
@@ -127,12 +128,12 @@ public class EatSkill implements Skill {
             if (i >= handler.slots.size())
                 continue;
 
-            ItemStack stack = handler.getSlot(i).getStack();
+            ItemStack stack = handler.getSlot(i).getItem();
             if (stack.isEmpty())
                 continue;
 
             // Basic check: Is it food?
-            if (stack.get(DataComponentTypes.FOOD) == null &&
+            if (stack.get(DataComponents.FOOD) == null &&
                     stack.getItem() != Items.ENCHANTED_GOLDEN_APPLE && // Sometimes components differ
                     stack.getItem() != Items.GOLDEN_APPLE) {
                 continue;
@@ -149,7 +150,7 @@ public class EatSkill implements Skill {
 
     private int getFoodScore(ItemStack stack) {
         Item item = stack.getItem();
-        String id = net.minecraft.registry.Registries.ITEM.getId(item).toString();
+        String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(item).toString();
 
         // Priority: Enchanted Gapple > Gapple > Golden Carrot > Meat > Bread > Others
         if (item == Items.ENCHANTED_GOLDEN_APPLE)
@@ -190,8 +191,8 @@ public class EatSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
-        client.options.useKey.setPressed(false);
+    public void stop(Minecraft client) {
+        client.options.keyUse.setDown(false);
         finished = true;
     }
 

@@ -1,11 +1,11 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 /**
  * Everything the pathfinder is allowed to know about the world.
  *
- * <p>The planner talks to this and never to {@code MinecraftClient}, so it can
+ * <p>The planner talks to this and never to {@code Minecraft}, so it can
  * be exercised against a hand-built world in unit tests.
  */
 public interface WorldOracle {

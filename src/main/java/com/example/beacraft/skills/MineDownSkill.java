@@ -1,9 +1,9 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -36,7 +36,7 @@ public class MineDownSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (params.has("depth")) {
             targetDepth = params.get("depth").getAsInt();
         } else {
@@ -50,10 +50,10 @@ public class MineDownSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == State.FINISHED)
             return;
-        if (client.player == null || client.world == null) {
+        if (client.player == null || client.level == null) {
             finished();
             return;
         }
@@ -66,7 +66,7 @@ public class MineDownSkill implements Skill {
         switch (state) {
             case ALIGN:
                 // Center player to ensure we fall into the hole
-                Vec3d pos = client.player.getPos();
+                Vec3 pos = client.player.position();
                 double targetX = Math.floor(pos.x) + 0.5;
                 double targetZ = Math.floor(pos.z) + 0.5;
                 double dx = targetX - pos.x;
@@ -78,10 +78,10 @@ public class MineDownSkill implements Skill {
                 // that does not go through normal input — and the first thing an
                 // anticheat flags. The remaining offset is well inside the block.
                 if (dx * dx + dz * dz < ALIGN_TOLERANCE) {
-                    client.player.setVelocity(0, client.player.getVelocity().y, 0);
+                    client.player.setVelocity(0, client.player.getDeltaMovement().y, 0);
                     state = State.PREPARE;
                 } else {
-                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getVelocity().y,
+                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getDeltaMovement().y,
                             dz * ALIGN_PULL);
                 }
                 break;
@@ -93,10 +93,10 @@ public class MineDownSkill implements Skill {
                 }
 
                 // Target block is directly below feet
-                BlockPos below = client.player.getBlockPos().down();
+                BlockPos below = client.player.blockPosition().below();
 
                 // Check if air
-                if (client.world.getBlockState(below).isAir()) {
+                if (client.level.getBlockState(below).isAir()) {
                     // Already air? Just fall.
                     state = State.FALLING;
                 } else {
@@ -138,7 +138,7 @@ public class MineDownSkill implements Skill {
                 // Simple check: if block below feet is solid, we stop falling.
                 // But we just mined it.
                 // Wait a bit for physics to drop us?
-                if (client.player.isOnGround() && client.player.getY() < client.player.prevY) {
+                if (client.player.onGround() && client.player.getY() < client.player.yOld) {
                     // We landed on next block
                     dugDepth++;
                     state = State.PREPARE;
@@ -158,9 +158,9 @@ public class MineDownSkill implements Skill {
                 // Note: isOnGround is true before we start falling?
                 // When block breaks, next tick physics applies.
                 // Allow a few ticks of grace.
-                if (waitTicks == 0 && client.world.getBlockState(client.player.getBlockPos().down()).isAir()) {
+                if (waitTicks == 0 && client.level.getBlockState(client.player.blockPosition().below()).isAir()) {
                     // We are falling
-                } else if (client.player.isOnGround()) {
+                } else if (client.player.onGround()) {
                     // We landed? Or haven't started falling?
                     // If block below is air, we aren't really "on ground" securely.
                 }
@@ -174,7 +174,7 @@ public class MineDownSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         if (mineSkill != null) {
             mineSkill.stop(client);
         }

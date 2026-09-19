@@ -1,19 +1,19 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 
 public class InventorySkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (params.has("slot")) {
             int slot = params.get("slot").getAsInt();
             if (slot >= 0 && slot <= 8) {
                 client.execute(() -> {
                     if (client.player != null) {
-                        client.player.getInventory().selectedSlot = slot;
+                        client.player.getInventory().getSelectedSlot() = slot;
                     }
                 });
             } else {
@@ -25,11 +25,11 @@ public class InventorySkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
     }
 
     @Override

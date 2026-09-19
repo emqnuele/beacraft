@@ -1,6 +1,6 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 public class PathNode {
     public final BlockPos pos;

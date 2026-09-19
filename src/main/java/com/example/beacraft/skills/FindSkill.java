@@ -3,9 +3,9 @@ package com.example.beacraft.skills;
 import com.example.beacraft.ActionManager;
 import com.example.beacraft.utils.SmartBlockMatcher;
 import com.google.gson.JsonObject;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.List;
@@ -51,7 +51,7 @@ public class FindSkill implements Skill {
     private final Set<BlockPos> unreachableBlocks = new HashSet<>();
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (!params.has("block")) {
             LOGGER.warn("Find action missing 'block' parameter");
             state = SearchState.FINISHED;
@@ -90,10 +90,10 @@ public class FindSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == SearchState.FINISHED)
             return;
-        if (client.player == null || client.world == null)
+        if (client.player == null || client.level == null)
             return;
 
         // Always check tracker regardless of state
@@ -171,16 +171,16 @@ public class FindSkill implements Skill {
         }
     }
 
-    private boolean checkArrival(MinecraftClient client) {
+    private boolean checkArrival(Minecraft client) {
         if (targetBlockPos == null)
             return false;
-        double distSq = client.player.getPos().squaredDistanceTo(targetBlockPos.toCenterPos());
+        double distSq = client.player.position().distanceToSqr(targetBlockPos.getCenter());
         return distSq < 36.0;
     }
 
-    private void startMining(MinecraftClient client) {
+    private void startMining(Minecraft client) {
         // Verify block still exists
-        BlockState s = client.world.getBlockState(targetBlockPos);
+        BlockState s = client.level.getBlockState(targetBlockPos);
         if (!SmartBlockMatcher.matches(s, searchQuery)) {
             LOGGER.warn("Target block changed or vanished before mining: " + targetBlockPos);
             targetBlockPos = null;
@@ -201,8 +201,8 @@ public class FindSkill implements Skill {
         state = SearchState.MINING;
     }
 
-    private void performSearchStep(MinecraftClient client) {
-        BlockPos searchCenter = (isLocked && lastMinedPos != null) ? lastMinedPos : client.player.getBlockPos();
+    private void performSearchStep(Minecraft client) {
+        BlockPos searchCenter = (isLocked && lastMinedPos != null) ? lastMinedPos : client.player.blockPosition();
         int searchLimit = isLocked ? LOCKED_RADIUS : maxRadius;
 
         int blocksChecked = 0;
@@ -218,12 +218,12 @@ public class FindSkill implements Skill {
             if (!matches.isEmpty()) {
                 // Sort by distance
                 matches.sort((b1, b2) -> Double.compare(
-                        b1.getSquaredDistance(client.player.getPos()), // Distance to PLAYER, not center
-                        b2.getSquaredDistance(client.player.getPos())));
+                        b1.distSqr(client.player.position()), // Distance to PLAYER, not center
+                        b2.distSqr(client.player.position())));
 
                 BlockPos bestPos = matches.get(0);
                 LOGGER.info("Found " + searchQuery + " at " + bestPos + " (dist: "
-                        + Math.sqrt(bestPos.getSquaredDistance(client.player.getPos())) + ")");
+                        + Math.sqrt(bestPos.distSqr(client.player.position())) + ")");
 
                 startMovement(client, bestPos);
                 return;
@@ -251,7 +251,7 @@ public class FindSkill implements Skill {
         }
     }
 
-    private List<BlockPos> scanShell(MinecraftClient client, BlockPos center, int r) {
+    private List<BlockPos> scanShell(Minecraft client, BlockPos center, int r) {
         List<BlockPos> hits = new java.util.ArrayList<>();
         if (r == 0) {
             if (check(client, center, hits))
@@ -271,8 +271,8 @@ public class FindSkill implements Skill {
         // Top/Bottom (XY plane at zMin/zMax? No. XZ plane at yMin/yMax)
         for (int x = xMin; x <= xMax; x++) {
             for (int z = zMin; z <= zMax; z++) {
-                check(client, center.add(x, yMax, z), hits);
-                check(client, center.add(x, yMin, z), hits);
+                check(client, center.offset(x, yMax, z), hits);
+                check(client, center.offset(x, yMin, z), hits);
             }
         }
 
@@ -280,8 +280,8 @@ public class FindSkill implements Skill {
         // Avoid corners already checked by Top/Bottom (yMin/yMax)
         for (int x = xMin; x <= xMax; x++) {
             for (int y = yMin + 1; y <= yMax - 1; y++) {
-                check(client, center.add(x, y, zMax), hits);
-                check(client, center.add(x, y, zMin), hits);
+                check(client, center.offset(x, y, zMax), hits);
+                check(client, center.offset(x, y, zMin), hits);
             }
         }
 
@@ -289,20 +289,20 @@ public class FindSkill implements Skill {
         // Avoid edges already checked
         for (int y = yMin + 1; y <= yMax - 1; y++) {
             for (int z = zMin + 1; z <= zMax - 1; z++) {
-                check(client, center.add(xMax, y, z), hits);
-                check(client, center.add(xMin, y, z), hits);
+                check(client, center.offset(xMax, y, z), hits);
+                check(client, center.offset(xMin, y, z), hits);
             }
         }
 
         return hits;
     }
 
-    private boolean check(MinecraftClient client, BlockPos pos, List<BlockPos> hits) {
+    private boolean check(Minecraft client, BlockPos pos, List<BlockPos> hits) {
         // Optimization: Don't getBlockState if outside world height
-        if (pos.getY() < client.world.getBottomY() || pos.getY() > client.world.getTopY())
+        if (pos.getY() < client.level.getBottomY() || pos.getY() > client.level.getMaxY())
             return false;
 
-        BlockState state = client.world.getBlockState(pos);
+        BlockState state = client.level.getBlockState(pos);
         if (state.isAir())
             return false; // Fast fail
 
@@ -319,7 +319,7 @@ public class FindSkill implements Skill {
         return (int) (24L * r * r + 2);
     }
 
-    private void startMovement(MinecraftClient client, BlockPos target) {
+    private void startMovement(Minecraft client, BlockPos target) {
         this.targetBlockPos = target;
         JsonObject moveParams = new JsonObject();
         moveParams.addProperty("x", target.getX() + 0.5);
@@ -336,7 +336,7 @@ public class FindSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         if (moveSkill != null)
             moveSkill.stop(client);
         if (mineSkill != null)

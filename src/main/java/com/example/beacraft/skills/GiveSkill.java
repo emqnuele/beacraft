@@ -2,13 +2,13 @@ package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
 
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Hand something to a person.
+ * InteractionHand something to a person.
  *
  * Vanilla has no "give" between players: you walk over and drop the items at
  * their feet. So this is two skills in sequence — go to them, then discard —
@@ -33,7 +33,7 @@ public class GiveSkill implements Skill {
     private String message = "";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         this.finished = false;
         this.result = "SUCCESS";
         this.message = "";
@@ -63,7 +63,7 @@ public class GiveSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
@@ -104,7 +104,7 @@ public class GiveSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         if (approach != null)
             approach.stop(client);
         if (drop != null)

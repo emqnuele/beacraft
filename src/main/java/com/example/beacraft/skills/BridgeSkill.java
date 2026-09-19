@@ -1,17 +1,17 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.BlockItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import net.minecraft.registry.Registries;
+import net.minecraft.core.registries.BuiltInRegistries;
 
 public class BridgeSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-bridge");
@@ -33,13 +33,13 @@ public class BridgeSkill implements Skill {
     private boolean useDiagonal = true;
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (client.player == null) {
             result = "FAILURE_Internal";
             state = State.FINISHED; // Ensure it finishes
             return;
         }
-        startPos = client.player.getBlockPos();
+        startPos = client.player.blockPosition();
 
         if (params.has("x") && params.has("z")) {
             int x = params.get("x").getAsInt();
@@ -73,10 +73,10 @@ public class BridgeSkill implements Skill {
                         bridgeDir = Direction.WEST;
                         break;
                     default:
-                        bridgeDir = client.player.getHorizontalFacing();
+                        bridgeDir = client.player.getDirection();
                 }
             } else {
-                bridgeDir = client.player.getHorizontalFacing();
+                bridgeDir = client.player.getDirection();
             }
 
             if (params.has("count")) {
@@ -92,7 +92,7 @@ public class BridgeSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == State.FINISHED)
             return;
         if (client.player == null)
@@ -101,17 +101,17 @@ public class BridgeSkill implements Skill {
         switch (state) {
             case CENTER:
                 // Move to center
-                Vec3d pPos = client.player.getPos();
+                Vec3 pPos = client.player.position();
                 double tx = startPos.getX() + 0.5;
                 double tz = startPos.getZ() + 0.5;
                 double dist = Math.sqrt(Math.pow(tx - pPos.x, 2) + Math.pow(tz - pPos.z, 2));
 
                 if (dist > 0.1) {
                     double angle = Math.atan2(tz - pPos.z, tx - pPos.x) * 180 / Math.PI;
-                    client.player.setYaw((float) (angle - 90));
-                    client.options.forwardKey.setPressed(true);
+                    client.player.setYRot((float) (angle - 90));
+                    client.options.keyUp.setDown(true);
                 } else {
-                    client.options.forwardKey.setPressed(false);
+                    client.options.keyUp.setDown(false);
                     state = State.ALIGN;
                 }
                 break;
@@ -133,29 +133,29 @@ public class BridgeSkill implements Skill {
                         targetYaw = 135;
                         break;
                     default:
-                        targetYaw = client.player.getYaw();
+                        targetYaw = client.player.getYRot();
                         break;
                 }
 
-                client.player.setYaw(targetYaw);
-                client.player.setPitch(76); // Adjusted to 76 based on user feedback (higher cursor)
+                client.player.setYRot(targetYaw);
+                client.player.setXRot(76); // Adjusted to 76 based on user feedback (higher cursor)
 
                 state = State.FIND_EDGE;
                 break;
 
             case FIND_EDGE:
-                client.options.sneakKey.setPressed(true);
-                client.options.backKey.setPressed(true);
-                client.options.rightKey.setPressed(true);
-                // client.player.setPitch(76); // Enforce pitch
+                client.options.keyShift.setDown(true);
+                client.options.keyDown.setDown(true);
+                client.options.keyRight.setDown(true);
+                // client.player.setXRot(76); // Enforce pitch
 
-                if (client.crosshairTarget instanceof BlockHitResult) {
-                    BlockHitResult hit = (BlockHitResult) client.crosshairTarget;
-                    if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK) {
-                        if (hit.getSide() == bridgeDir) {
-                            LOGGER.info("Edge Found! Side: " + hit.getSide());
-                            client.options.backKey.setPressed(false);
-                            client.options.rightKey.setPressed(false);
+                if (client.hitResult instanceof BlockHitResult) {
+                    BlockHitResult hit = (BlockHitResult) client.hitResult;
+                    if (hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
+                        if (hit.getDirection() == bridgeDir) {
+                            LOGGER.info("Edge Found! Side: " + hit.getDirection());
+                            client.options.keyDown.setDown(false);
+                            client.options.keyRight.setDown(false);
                             state = State.BRIDGING;
                         }
                     }
@@ -168,10 +168,10 @@ public class BridgeSkill implements Skill {
                     return;
                 }
 
-                client.options.sneakKey.setPressed(true);
-                client.options.backKey.setPressed(true);
-                client.options.rightKey.setPressed(true);
-                client.player.setPitch(76); // Maintain optimal pitch
+                client.options.keyShift.setDown(true);
+                client.options.keyDown.setDown(true);
+                client.options.keyRight.setDown(true);
+                client.player.setXRot(76); // Maintain optimal pitch
 
                 boolean hasBlocks = selectBlock(client);
                 if (!hasBlocks) {
@@ -181,15 +181,15 @@ public class BridgeSkill implements Skill {
                     return;
                 }
 
-                if (client.crosshairTarget instanceof BlockHitResult) {
-                    BlockHitResult hit = (BlockHitResult) client.crosshairTarget;
-                    if (hit.getSide() != Direction.DOWN && hit.getSide() != Direction.UP) {
-                        client.interactionManager.interactBlock(client.player, Hand.MAIN_HAND, hit);
-                        client.player.swingHand(Hand.MAIN_HAND);
+                if (client.hitResult instanceof BlockHitResult) {
+                    BlockHitResult hit = (BlockHitResult) client.hitResult;
+                    if (hit.getDirection() != Direction.DOWN && hit.getDirection() != Direction.UP) {
+                        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+                        client.player.swing(InteractionHand.MAIN_HAND);
                     }
                 }
 
-                int distWalked = (int) Math.sqrt(client.player.squaredDistanceTo(startPos.toCenterPos()));
+                int distWalked = (int) Math.sqrt(client.player.distanceToSqr(startPos.getCenter()));
                 if (distWalked > placedCount) {
                     placedCount = distWalked;
                     LOGGER.info("Bridge progress: " + placedCount);
@@ -201,11 +201,11 @@ public class BridgeSkill implements Skill {
         }
     }
 
-    private boolean selectBlock(MinecraftClient client) {
+    private boolean selectBlock(Minecraft client) {
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getStack(i);
+            ItemStack stack = client.player.getInventory().getItem(i);
             if (isValidBuildingBlock(stack)) {
-                client.player.getInventory().selectedSlot = i;
+                client.player.getInventory().getSelectedSlot() = i;
                 return true;
             }
         }
@@ -217,7 +217,7 @@ public class BridgeSkill implements Skill {
             return false;
         }
         // Basic blacklist to avoid using valuable functional blocks (Filtered)
-        String id = Registries.ITEM.getId(stack.getItem()).toString().toLowerCase();
+        String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
 
         if (id.contains("crafting_table") ||
                 id.contains("furnace") ||
@@ -243,11 +243,11 @@ public class BridgeSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
-        client.options.sneakKey.setPressed(false);
-        client.options.backKey.setPressed(false);
-        client.options.rightKey.setPressed(false);
-        client.options.forwardKey.setPressed(false);
+    public void stop(Minecraft client) {
+        client.options.keyShift.setDown(false);
+        client.options.keyDown.setDown(false);
+        client.options.keyRight.setDown(false);
+        client.options.keyUp.setDown(false);
         state = State.FINISHED;
     }
 

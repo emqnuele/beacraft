@@ -2,12 +2,12 @@ package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.SmartBlockMatcher;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
-import net.minecraft.registry.Registries;
-import net.minecraft.screen.PlayerScreenHandler;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,7 +21,7 @@ public class EquipSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         this.itemQuery = params.has("item") ? params.get("item").getAsString() : null;
         this.destination = params.has("destination") ? params.get("destination").getAsString() : "mainhand";
         this.timer = 0;
@@ -31,7 +31,7 @@ public class EquipSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
@@ -41,21 +41,21 @@ public class EquipSkill implements Skill {
         }
 
         try {
-            // We use PlayerScreenHandler (Inventory)
-            // Even if GUI is not open, player.playerScreenHandler is the default container.
+            // We use InventoryMenu (Inventory)
+            // Even if GUI is not open, player.inventoryMenu is the default container.
             // Note: clickSlot requires the open handler. If a chest is open, we can't
             // easily access armor slots via standard IDs?
             // Actually we should verify no other screen is open, or close it.
 
-            if (client.player.currentScreenHandler != client.player.playerScreenHandler) {
+            if (client.player.containerMenu != client.player.inventoryMenu) {
                 // Close other screens to safely manipulate equipment
-                client.player.closeHandledScreen();
+                client.player.closeContainer();
                 timer = 5;
                 return;
             }
 
-            PlayerScreenHandler handler = client.player.playerScreenHandler;
-            int syncId = handler.syncId;
+            InventoryMenu handler = client.player.inventoryMenu;
+            int syncId = handler.containerId;
 
             // Find item
             // Player Handler Slots:
@@ -70,9 +70,9 @@ public class EquipSkill implements Skill {
 
             // Search 9 to 44 (Main + Hotbar)
             for (int i = 9; i <= 44; i++) {
-                ItemStack s = handler.getSlot(i).getStack();
+                ItemStack s = handler.getSlot(i).getItem();
                 if (!s.isEmpty()) {
-                    String id = Registries.ITEM.getId(s.getItem()).toString();
+                    String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
                     if (SmartBlockMatcher.countsAs(id, itemQuery)) {
                         foundSlot = i;
                         break;
@@ -94,23 +94,23 @@ public class EquipSkill implements Skill {
                 if (foundSlot >= 36 && foundSlot <= 44) {
                     int hotbarSlot = foundSlot - 36;
                     LOGGER.info("Item in hotbar (" + hotbarSlot + "). Switching selection.");
-                    client.player.getInventory().selectedSlot = hotbarSlot;
-                    client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(hotbarSlot));
+                    client.player.getInventory().getSelectedSlot() = hotbarSlot;
+                    client.getConnection().send(new ServerboundSetCarriedItemPacket(hotbarSlot));
                     finished = true;
                 } else {
                     // In main inventory. Swap with current hotbar slot.
-                    int currentHotbarSlot = client.player.getInventory().selectedSlot;
+                    int currentHotbarSlot = client.player.getInventory().getSelectedSlot();
                     int targetSlot = 36 + currentHotbarSlot;
 
                     LOGGER.info("Swapping slot " + foundSlot + " with hotbar " + targetSlot);
 
                     // Swap logic: Pickup A, Pickup B, Pickup A (put B back)
-                    client.interactionManager.clickSlot(syncId, foundSlot, 0, SlotActionType.PICKUP, client.player);
-                    client.interactionManager.clickSlot(syncId, targetSlot, 0, SlotActionType.PICKUP, client.player);
+                    client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
+                    client.gameMode.handleContainerInput(syncId, targetSlot, 0, ContainerInput.PICKUP, client.player);
 
                     // If we are holding something now (what was in hotbar), put it in foundSlot
-                    if (!handler.getCursorStack().isEmpty()) {
-                        client.interactionManager.clickSlot(syncId, foundSlot, 0, SlotActionType.PICKUP, client.player);
+                    if (!handler.getCarried().isEmpty()) {
+                        client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
                     }
                     finished = true;
                 }
@@ -118,7 +118,7 @@ public class EquipSkill implements Skill {
             } else if (destination.equalsIgnoreCase("armor")) {
                 // Shift-click works for armor
                 LOGGER.info("Equipping armor via Quick Move");
-                client.interactionManager.clickSlot(syncId, foundSlot, 0, SlotActionType.QUICK_MOVE, client.player);
+                client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.QUICK_MOVE, client.player);
                 finished = true;
 
             } else if (destination.equalsIgnoreCase("offhand")) {
@@ -128,10 +128,10 @@ public class EquipSkill implements Skill {
                     return;
                 }
                 LOGGER.info("Swapping slot " + foundSlot + " with Offhand (45)");
-                client.interactionManager.clickSlot(syncId, foundSlot, 0, SlotActionType.PICKUP, client.player);
-                client.interactionManager.clickSlot(syncId, targetSlot, 0, SlotActionType.PICKUP, client.player);
-                if (!handler.getCursorStack().isEmpty()) {
-                    client.interactionManager.clickSlot(syncId, foundSlot, 0, SlotActionType.PICKUP, client.player);
+                client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
+                client.gameMode.handleContainerInput(syncId, targetSlot, 0, ContainerInput.PICKUP, client.player);
+                if (!handler.getCarried().isEmpty()) {
+                    client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
                 }
                 finished = true;
             } else {
@@ -148,7 +148,7 @@ public class EquipSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         finished = true;
     }
 

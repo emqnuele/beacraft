@@ -1,7 +1,8 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,7 +15,7 @@ public class InventoryTracker {
     private int currentCollected = 0;
     private boolean isFinished = false;
 
-    public InventoryTracker(MinecraftClient client, String query, int targetCount) {
+    public InventoryTracker(Minecraft client, String query, int targetCount) {
         this.query = query;
         this.targetCount = targetCount;
         this.initialCount = countItems(client);
@@ -25,7 +26,7 @@ public class InventoryTracker {
                 + ", Target Delta: " + targetCount);
     }
 
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (isFinished)
             return;
 
@@ -35,7 +36,7 @@ public class InventoryTracker {
         this.currentCollected = Math.max(0, currentTotal - initialCount);
 
         // Debug log occasionally
-        if (client.player != null && client.player.age % 20 == 0) {
+        if (client.player != null && client.player.tickCount % 20 == 0) {
             LOGGER.info("[InventoryTracker] " + query + ": " + currentCollected + "/" + targetCount + " (Total: "
                     + currentTotal + ")");
         }
@@ -58,17 +59,17 @@ public class InventoryTracker {
         return initialCount;
     }
 
-    private int countItems(MinecraftClient client) {
+    private int countItems(Minecraft client) {
         if (client.player == null)
             return 0;
 
         int count = 0;
-        for (int i = 0; i < client.player.getInventory().main.size(); i++) {
-            ItemStack stack = client.player.getInventory().main.get(i);
+        for (int i = 0; i < client.player.getInventory().getContainerSize(); i++) {
+            ItemStack stack = client.player.getInventory().getItem(i);
             if (stack.isEmpty())
                 continue;
 
-            String itemId = net.minecraft.registry.Registries.ITEM.getId(stack.getItem()).getPath();
+            String itemId = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
 
             if (SmartBlockMatcher.countsAs(itemId, query)) {
                 count += stack.getCount();

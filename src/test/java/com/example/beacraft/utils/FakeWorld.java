@@ -2,7 +2,7 @@ package com.example.beacraft.utils;
 
 import java.util.HashMap;
 import java.util.Map;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 /**
  * A world built by hand for tests: an infinite floor at {@code floorY} and

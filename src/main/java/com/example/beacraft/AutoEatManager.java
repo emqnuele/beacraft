@@ -3,7 +3,7 @@ package com.example.beacraft;
 import com.example.beacraft.skills.EatSkill;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,8 +15,8 @@ public class AutoEatManager {
         cooldown = 0;
     }
 
-    public static void tick(MinecraftClient client) {
-        if (client.player == null || client.world == null)
+    public static void tick(Minecraft client) {
+        if (client.player == null || client.level == null)
             return;
 
         // Decrease cooldown
@@ -32,10 +32,10 @@ public class AutoEatManager {
 
         // 2. Condition: Must be Hungry
         // foodLevel is 0-20. 20 is full.
-        if (client.player.getHungerManager().getFoodLevel() < 20) {
+        if (client.player.getFoodData().getFoodLevel() < 20) {
             // We are hungry and doing nothing.
             // Let's eat!
-            LOGGER.info("AutoEat: Hunger detected (" + client.player.getHungerManager().getFoodLevel()
+            LOGGER.info("AutoEat: Hunger detected (" + client.player.getFoodData().getFoodLevel()
                     + "/20). Starting EatSkill.");
 
             ActionManager.startSkill(new EatSkill(), new JsonObject());

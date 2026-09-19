@@ -1,19 +1,20 @@
 package com.example.beacraft.skills;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.example.beacraft.ActionManager;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.item.SwordItem;
-import net.minecraft.item.AxeItem;
-import net.minecraft.util.Hand;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.world.item.AxeItem;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.inventory.ContainerInput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,7 +33,7 @@ public class AttackSkill implements Skill {
     private int setupStep = 0;
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         finished = false;
         result = "SUCCESS";
         targetEntity = null;
@@ -57,8 +58,8 @@ public class AttackSkill implements Skill {
         if (targetParam.isJsonPrimitive() && targetParam.getAsJsonPrimitive().isNumber()) {
             // CASE 1: Numeric ID (Mobs or anonymous Players)
             targetId = targetParam.getAsInt();
-            if (client.world != null) {
-                targetEntity = client.world.getEntityById(targetId);
+            if (client.level != null) {
+                targetEntity = client.level.getEntity(targetId);
             }
             LOGGER.info("AttackSkill initialized with Target ID: " + targetId);
         } else if (targetParam.isJsonPrimitive() && targetParam.getAsJsonPrimitive().isString()) {
@@ -68,8 +69,8 @@ public class AttackSkill implements Skill {
             boolean foundPlayer = false;
 
             // 2a. Try to find Player first
-            if (client.world != null) {
-                for (PlayerEntity p : client.world.getPlayers()) {
+            if (client.level != null) {
+                for (Player p : client.level.players()) {
                     if (p.getName().getString().equalsIgnoreCase(targetName)) {
                         targetEntity = p;
                         foundPlayer = true;
@@ -79,7 +80,7 @@ public class AttackSkill implements Skill {
             }
 
             // 2b. If not a player, try to find nearest Entity by Type
-            if (!foundPlayer && client.world != null) {
+            if (!foundPlayer && client.level != null) {
                 String searchId = targetName.toLowerCase();
                 if (!searchId.contains(":")) {
                     searchId = "minecraft:" + searchId;
@@ -90,9 +91,9 @@ public class AttackSkill implements Skill {
                 double closestDist = Double.MAX_VALUE;
                 Entity closest = null;
 
-                for (Entity e : client.world.getEntities()) {
+                for (Entity e : client.level.getEntities()) {
                     // Check if entity type matches
-                    String typeId = net.minecraft.registry.Registries.ENTITY_TYPE.getId(e.getType()).toString();
+                    String typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
                     if (typeId.equals(finalSearchId) && e.isAlive() && e != client.player) {
                         double d = client.player.distanceTo(e);
                         if (d < closestDist) {
@@ -134,10 +135,10 @@ public class AttackSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished)
             return;
-        if (client.player == null || client.world == null)
+        if (client.player == null || client.level == null)
             return;
 
         // --- SETUP PHASE ---
@@ -225,7 +226,7 @@ public class AttackSkill implements Skill {
         handleCombatAction(client, dist);
     }
 
-    private boolean handleAutoHeal(MinecraftClient client) {
+    private boolean handleAutoHeal(Minecraft client) {
         // 0. If we are already consuming an item, keep doing it until full or healthy
         // enough
         if (client.player.isUsingItem()) {
@@ -235,15 +236,15 @@ public class AttackSkill implements Skill {
                     || using.getItem() == Items.ENCHANTED_GOLDEN_APPLE) {
                 // Optimization: If health is full and saturation good, maybe stop?
                 // But user wants emergency heal. Let's finish eating.
-                client.options.useKey.setPressed(true);
-                client.options.forwardKey.setPressed(false);
-                client.options.sprintKey.setPressed(false);
-                client.options.jumpKey.setPressed(false);
+                client.options.keyUse.setDown(true);
+                client.options.keyUp.setDown(false);
+                client.options.keySprint.setDown(false);
+                client.options.keyJump.setDown(false);
 
                 // STOP EATING IF HEALTHY (> 15.0)
                 if (client.player.getHealth() > 15.0f) {
-                    client.options.useKey.setPressed(false);
-                    client.interactionManager.stopUsingItem(client.player);
+                    client.options.keyUse.setDown(false);
+                    client.gameMode.releaseUsingItem(client.player);
                     return false; // Resume fight
                 }
 
@@ -259,15 +260,15 @@ public class AttackSkill implements Skill {
             int foodSlot = findBestHealingItem(client.player);
             if (foodSlot != -1) {
                 // Select and Start Eating
-                client.player.getInventory().selectedSlot = foodSlot;
+                client.player.getInventory().getSelectedSlot() = foodSlot;
 
                 // Stop movement to focus on eating (and avoid cancelling by sprint)
-                client.options.forwardKey.setPressed(false);
-                client.options.sprintKey.setPressed(false);
-                client.options.jumpKey.setPressed(false);
+                client.options.keyUp.setDown(false);
+                client.options.keySprint.setDown(false);
+                client.options.keyJump.setDown(false);
 
                 // Press Use
-                client.options.useKey.setPressed(true);
+                client.options.keyUse.setDown(true);
                 return true;
             } else {
                 // No food? formatting fallback
@@ -276,8 +277,8 @@ public class AttackSkill implements Skill {
         return false;
     }
 
-    private void handleAutoEquip(MinecraftClient client) {
-        // Main Hand: Best DPS
+    private void handleAutoEquip(Minecraft client) {
+        // Main InteractionHand: Best DPS
         // User Request: "prediligere la spada... ascia quasi mai"
         // Let's stick to Sword always for now unless we implement the complex random
         // axe logic.
@@ -286,24 +287,24 @@ public class AttackSkill implements Skill {
         // For MVP refinement, let's just prioritize Sword heavily.
 
         int bestWeaponSlot = findBestWeapon(client.player);
-        if (bestWeaponSlot != -1 && client.player.getInventory().selectedSlot != bestWeaponSlot) {
-            client.player.getInventory().selectedSlot = bestWeaponSlot;
+        if (bestWeaponSlot != -1 && client.player.getInventory().getSelectedSlot() != bestWeaponSlot) {
+            client.player.getInventory().getSelectedSlot() = bestWeaponSlot;
         }
 
-        // Off Hand: Shield logic
+        // Off InteractionHand: Shield logic
         // If VS Player OR (Skeleton/Creeper) -> Equip Shield
         boolean needsShield = false;
-        if (targetEntity instanceof PlayerEntity) {
+        if (targetEntity instanceof Player) {
             needsShield = true;
         } else {
-            String id = net.minecraft.registry.Registries.ENTITY_TYPE.getId(targetEntity.getType()).toString();
+            String id = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(targetEntity.getType()).toString();
             if (id.contains("skeleton") || id.contains("creeper")) {
                 needsShield = true;
             }
         }
 
         if (needsShield) {
-            ItemStack offHand = client.player.getOffHandStack();
+            ItemStack offHand = client.player.getOffhandItem();
             if (offHand.getItem() != Items.SHIELD) {
                 int shieldSlot = findItemInInventory(client.player, Items.SHIELD);
                 if (shieldSlot != -1) {
@@ -324,16 +325,16 @@ public class AttackSkill implements Skill {
                     else
                         handlerSlot = shieldSlot;
 
-                    if (client.player.playerScreenHandler != null) {
-                        int syncId = client.player.playerScreenHandler.syncId;
-                        client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.PICKUP,
+                    if (client.player.inventoryMenu != null) {
+                        int syncId = client.player.inventoryMenu.containerId;
+                        client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
                                 client.player);
-                        client.interactionManager.clickSlot(syncId, 45, 0, SlotActionType.PICKUP, client.player); // 45
+                        client.gameMode.handleContainerInput(syncId, 45, 0, ContainerInput.PICKUP, client.player); // 45
                                                                                                                   // is
                                                                                                                   // offhand
                         // If cursor has item (what was in offhand), put it back
-                        if (!client.player.playerScreenHandler.getCursorStack().isEmpty()) {
-                            client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.PICKUP,
+                        if (!client.player.inventoryMenu.getCarried().isEmpty()) {
+                            client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
                                     client.player);
                         }
                     }
@@ -342,53 +343,53 @@ public class AttackSkill implements Skill {
         }
     }
 
-    private void handleMovement(MinecraftClient client, double dist) {
+    private void handleMovement(Minecraft client, double dist) {
         // 1. Aim-Lock
         lookAtEntity(client, targetEntity);
 
         // 2. Distance Manager
         if (dist > 3.5) {
-            client.options.forwardKey.setPressed(true);
-            client.options.sprintKey.setPressed(true);
-            if (client.player.isOnGround()) {
-                client.options.jumpKey.setPressed(true);
+            client.options.keyUp.setDown(true);
+            client.options.keySprint.setDown(true);
+            if (client.player.onGround()) {
+                client.options.keyJump.setDown(true);
             } else {
-                client.options.jumpKey.setPressed(false);
+                client.options.keyJump.setDown(false);
             }
             // Disable strafing?
-            client.options.leftKey.setPressed(false);
-            client.options.rightKey.setPressed(false);
+            client.options.keyLeft.setDown(false);
+            client.options.keyRight.setDown(false);
         } else if (dist < 3.0) {
             // Strafing
-            client.options.forwardKey.setPressed(false); // Can keep forward lightly? Doc says "Smette di correre"
-            client.options.sprintKey.setPressed(false);
+            client.options.keyUp.setDown(false); // Can keep forward lightly? Doc says "Smette di correre"
+            client.options.keySprint.setDown(false);
 
             // Random or circular strafing
             long time = System.currentTimeMillis() / 500;
             if (time % 2 == 0) {
-                client.options.leftKey.setPressed(true);
-                client.options.rightKey.setPressed(false);
+                client.options.keyLeft.setDown(true);
+                client.options.keyRight.setDown(false);
             } else {
-                client.options.leftKey.setPressed(false);
-                client.options.rightKey.setPressed(true);
+                client.options.keyLeft.setDown(false);
+                client.options.keyRight.setDown(true);
             }
         }
     }
 
-    private void handleCombatAction(MinecraftClient client, double dist) {
+    private void handleCombatAction(Minecraft client, double dist) {
         boolean shielding = false;
 
         // FASE D: Logic of Defense
-        if (client.player.getOffHandStack().isOf(Items.SHIELD) || client.player.getMainHandStack().isOf(Items.SHIELD)) {
+        if (client.player.getOffhandItem().is(Items.SHIELD) || client.player.getMainHandItem().is(Items.SHIELD)) {
             boolean targetLookingAtUs = isLookingAt(targetEntity, client.player);
             // Block if looking at us AND close, OR if very low health (desperate guard)
             boolean lowHealthDefense = client.player.getHealth() <= 10.0f;
 
             if ((targetLookingAtUs && dist < 4.0) || lowHealthDefense) {
-                client.options.useKey.setPressed(true);
+                client.options.keyUse.setDown(true);
                 shielding = true;
             } else {
-                client.options.useKey.setPressed(false);
+                client.options.keyUse.setDown(false);
             }
         }
 
@@ -397,16 +398,16 @@ public class AttackSkill implements Skill {
         if (client.player.getAttackCooldownProgress(0.0f) >= 1.0f) {
             // Release shield momentarily to attack (Block-Hit)
             if (shielding) {
-                client.options.useKey.setPressed(false);
+                client.options.keyUse.setDown(false);
             }
 
             // Crit Logic: Random every 2-5 hits
             boolean shouldCrit = false;
             // Only attempt crit if we are stable (on ground) to start the jump
-            if (hitsUntilCrit <= 0 && client.player.isOnGround()) {
+            if (hitsUntilCrit <= 0 && client.player.onGround()) {
                 shouldCrit = true;
                 hitsUntilCrit = 2 + (int) (Math.random() * 4);
-                client.player.jump();
+                client.player.jumpFromGround();
                 // Note: Actual crit requires falling.
                 // With direct attackEntity, if we attack immediately after jump, we are rising
                 // (not crit).
@@ -416,8 +417,8 @@ public class AttackSkill implements Skill {
             }
 
             // DIRECT ATTACK via InteractionManager (More reliable than key pres)
-            client.interactionManager.attackEntity(client.player, targetEntity);
-            client.player.swingHand(Hand.MAIN_HAND);
+            client.gameMode.attackEntity(client.player, targetEntity);
+            client.player.swing(InteractionHand.MAIN_HAND);
 
             // Decrement crit counter if we just hit (approximated by attempt)
             if (hitsUntilCrit > 0)
@@ -429,21 +430,21 @@ public class AttackSkill implements Skill {
     }
 
     // --- SETUP HELPER ---
-    private void performSetup(MinecraftClient client) {
+    private void performSetup(Minecraft client) {
         if (setupTimer > 0) {
             setupTimer--;
             return;
         }
 
-        if (client.player.currentScreenHandler != client.player.playerScreenHandler) {
-            client.player.closeHandledScreen();
+        if (client.player.containerMenu != client.player.inventoryMenu) {
+            client.player.closeContainer();
             setupTimer = 5;
             return;
         }
 
-        int syncId = client.player.playerScreenHandler.syncId;
+        int syncId = client.player.inventoryMenu.containerId;
 
-        // Armor Slots in PlayerScreenHandler:
+        // Armor Slots in InventoryMenu:
         // 5: Helmet, 6: Chestplate, 7: Leggings, 8: Boots
 
         switch (setupStep) {
@@ -469,17 +470,17 @@ public class AttackSkill implements Skill {
                 break;
 
             case 4: // Equip Shield to Offhand
-                ItemStack off = client.player.getOffHandStack();
+                ItemStack off = client.player.getOffhandItem();
                 if (off.getItem() != Items.SHIELD) {
                     int shieldSlot = findItemInInventory(client.player, Items.SHIELD);
                     if (shieldSlot != -1) {
                         // Swap logic
                         int handlerSlot = (shieldSlot < 9) ? 36 + shieldSlot : shieldSlot;
-                        client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.PICKUP,
+                        client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
                                 client.player);
-                        client.interactionManager.clickSlot(syncId, 45, 0, SlotActionType.PICKUP, client.player);
-                        if (!client.player.playerScreenHandler.getCursorStack().isEmpty()) {
-                            client.interactionManager.clickSlot(syncId, handlerSlot, 0, SlotActionType.PICKUP,
+                        client.gameMode.handleContainerInput(syncId, 45, 0, ContainerInput.PICKUP, client.player);
+                        if (!client.player.inventoryMenu.getCarried().isEmpty()) {
+                            client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
                                     client.player);
                         }
                         LOGGER.info("Setup: Equipped Shield");
@@ -494,9 +495,9 @@ public class AttackSkill implements Skill {
                 int bestSlotInv = -1;
                 float bestScore = -1.0f;
 
-                // 0-35 in PlayerInventory (includes Hotbar 0-8 + Main 9-35)
+                // 0-35 in Inventory (includes Hotbar 0-8 + Main 9-35)
                 for (int i = 0; i < 36; i++) {
-                    ItemStack stack = client.player.getInventory().getStack(i);
+                    ItemStack stack = client.player.getInventory().getItem(i);
                     float score = getWeaponScore(stack);
                     if (score > bestScore) {
                         bestScore = score;
@@ -515,21 +516,21 @@ public class AttackSkill implements Skill {
                 if (bestSlotInv != -1 && bestSlotInv >= 9) {
                     LOGGER.info("Found best weapon in main inventory (Slot " + bestSlotInv + "). Moving to Hotbar.");
                     // Swap with current selected slot (0-8)
-                    int currentHotbarInvIndex = client.player.getInventory().selectedSlot;
+                    int currentHotbarInvIndex = client.player.getInventory().getSelectedSlot();
 
-                    // Convert to ScreenHandler slots for clickSlot
+                    // Convert to AbstractContainerMenu slots for clickSlot
                     // Inv 0-8 -> 36-44
                     // Inv 9-35 -> 9-35
 
                     int sourceHandlerSlot = bestSlotInv; // 9-35 maps 1:1
                     int targetHandlerSlot = 36 + currentHotbarInvIndex;
 
-                    client.interactionManager.clickSlot(syncId, sourceHandlerSlot, 0, SlotActionType.PICKUP,
+                    client.gameMode.handleContainerInput(syncId, sourceHandlerSlot, 0, ContainerInput.PICKUP,
                             client.player);
-                    client.interactionManager.clickSlot(syncId, targetHandlerSlot, 0, SlotActionType.PICKUP,
+                    client.gameMode.handleContainerInput(syncId, targetHandlerSlot, 0, ContainerInput.PICKUP,
                             client.player);
-                    if (!client.player.playerScreenHandler.getCursorStack().isEmpty()) {
-                        client.interactionManager.clickSlot(syncId, sourceHandlerSlot, 0, SlotActionType.PICKUP,
+                    if (!client.player.inventoryMenu.getCarried().isEmpty()) {
+                        client.gameMode.handleContainerInput(syncId, sourceHandlerSlot, 0, ContainerInput.PICKUP,
                                 client.player);
                     }
                 }
@@ -553,10 +554,10 @@ public class AttackSkill implements Skill {
         return damage;
     }
 
-    private void equipBestArmor(MinecraftClient client, net.minecraft.item.ArmorItem.Type type, int armorSlotId,
+    private void equipBestArmor(Minecraft client, net.minecraft.item.ArmorItem.Type type, int armorSlotId,
             int syncId) {
         // 1. Check current item value
-        ItemStack current = client.player.playerScreenHandler.getSlot(armorSlotId).getStack();
+        ItemStack current = client.player.inventoryMenu.getSlot(armorSlotId).getItem();
         int currentScore = getArmorScore(current);
 
         // 2. Find best in inventory
@@ -565,7 +566,7 @@ public class AttackSkill implements Skill {
 
         // Scan Main Inv (9-35) + Hotbar (36-44)
         for (int i = 9; i <= 44; i++) {
-            ItemStack stack = client.player.playerScreenHandler.getSlot(i).getStack();
+            ItemStack stack = client.player.inventoryMenu.getSlot(i).getItem();
             if (stack.getItem() instanceof net.minecraft.item.ArmorItem) {
                 net.minecraft.item.ArmorItem armor = (net.minecraft.item.ArmorItem) stack.getItem();
                 if (armor.getType() == type) {
@@ -581,11 +582,11 @@ public class AttackSkill implements Skill {
         // 3. Swap if better found
         if (bestSlot != -1) {
             LOGGER.info("Equipping better armor for slot " + armorSlotId + " from " + bestSlot);
-            client.interactionManager.clickSlot(syncId, bestSlot, 0, SlotActionType.PICKUP, client.player);
-            client.interactionManager.clickSlot(syncId, armorSlotId, 0, SlotActionType.PICKUP, client.player);
+            client.gameMode.handleContainerInput(syncId, bestSlot, 0, ContainerInput.PICKUP, client.player);
+            client.gameMode.handleContainerInput(syncId, armorSlotId, 0, ContainerInput.PICKUP, client.player);
             // Put back old armor (now on cursor) into the inventory slot source
-            if (!client.player.playerScreenHandler.getCursorStack().isEmpty()) {
-                client.interactionManager.clickSlot(syncId, bestSlot, 0, SlotActionType.PICKUP, client.player);
+            if (!client.player.inventoryMenu.getCarried().isEmpty()) {
+                client.gameMode.handleContainerInput(syncId, bestSlot, 0, ContainerInput.PICKUP, client.player);
             }
         }
     }
@@ -599,12 +600,12 @@ public class AttackSkill implements Skill {
 
     // --- Helpers ---
 
-    private void locateTarget(MinecraftClient client) {
+    private void locateTarget(Minecraft client) {
         if (targetId != -1) {
-            targetEntity = client.world.getEntityById(targetId);
+            targetEntity = client.level.getEntity(targetId);
         } else if (targetName != null) {
             boolean foundPlayer = false;
-            for (PlayerEntity p : client.world.getPlayers()) {
+            for (Player p : client.level.players()) {
                 if (p.getName().getString().equalsIgnoreCase(targetName)) {
                     targetEntity = p;
                     foundPlayer = true;
@@ -622,8 +623,8 @@ public class AttackSkill implements Skill {
                 double closestDist = Double.MAX_VALUE;
                 Entity closest = null;
 
-                for (Entity e : client.world.getEntities()) {
-                    String typeId = net.minecraft.registry.Registries.ENTITY_TYPE.getId(e.getType()).toString();
+                for (Entity e : client.level.getEntities()) {
+                    String typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
                     if (typeId.equals(finalSearchId) && e.isAlive() && e != client.player) {
                         double d = client.player.distanceTo(e);
                         if (d < closestDist) {
@@ -639,19 +640,19 @@ public class AttackSkill implements Skill {
         }
     }
 
-    private int findBestHealingItem(PlayerEntity player) {
+    private int findBestHealingItem(Player player) {
         // Priority: Enchanted Gapple > Gapple > Golden Carrot > Meat > Food
         int bestSlot = -1;
         int bestScore = -1;
 
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.getInventory().getStack(i);
+            ItemStack stack = player.getInventory().getItem(i);
             if (stack.isEmpty())
                 continue;
 
             int score = 0;
             Item item = stack.getItem();
-            String id = net.minecraft.registry.Registries.ITEM.getId(item).toString();
+            String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(item).toString();
 
             if (item == Items.ENCHANTED_GOLDEN_APPLE)
                 score = 1000;
@@ -680,12 +681,12 @@ public class AttackSkill implements Skill {
         return bestSlot;
     }
 
-    private int findBestWeapon(PlayerEntity player) {
+    private int findBestWeapon(Player player) {
         int bestSlot = -1;
         float maxDamage = -1;
 
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.getInventory().getStack(i);
+            ItemStack stack = player.getInventory().getItem(i);
             // Prefer Sword heavily (+100 bias)
             float damage = 0;
             if (stack.getItem() instanceof SwordItem) {
@@ -702,10 +703,10 @@ public class AttackSkill implements Skill {
         return bestSlot;
     }
 
-    private void lookAtEntity(MinecraftClient client, Entity target) {
+    private void lookAtEntity(Minecraft client, Entity target) {
         if (target == null)
             return;
-        Vec3d eyePos = target.getEyePos();
+        Vec3 eyePos = target.getEyePosition();
         double d = eyePos.x - client.player.getX();
         double e = eyePos.y - client.player.getEyeY();
         double f = eyePos.z - client.player.getZ();
@@ -713,22 +714,22 @@ public class AttackSkill implements Skill {
         float pitch = (float) (-(Math.atan2(e, g) * 57.2957763671875));
         float yaw = (float) (Math.atan2(f, d) * 57.2957763671875) - 90.0F;
 
-        client.player.setYaw(yaw);
-        client.player.setPitch(pitch);
+        client.player.setYRot(yaw);
+        client.player.setXRot(pitch);
     }
 
     private boolean isLookingAt(Entity observer, Entity target) {
-        Vec3d vec3d = observer.getRotationVec(1.0F).normalize();
-        Vec3d vec3d2 = new Vec3d(target.getX() - observer.getX(), target.getEyeY() - observer.getEyeY(),
+        Vec3 vec3d = observer.getRotationVec(1.0F).normalize();
+        Vec3 vec3d2 = new Vec3(target.getX() - observer.getX(), target.getEyeY() - observer.getEyeY(),
                 target.getZ() - observer.getZ());
         vec3d2 = vec3d2.normalize();
         double e = vec3d.dotProduct(vec3d2);
         return e > 0.5; // Threshold for "looking at"
     }
 
-    private int findItemInInventory(PlayerEntity player, Item item) {
-        for (int i = 0; i < player.getInventory().main.size(); ++i) {
-            if (player.getInventory().main.get(i).isOf(item)) {
+    private int findItemInInventory(Player player, Item item) {
+        for (int i = 0; i < player.getInventory().getContainerSize(); ++i) {
+            if (player.getInventory().getItem(i).is(item)) {
                 return i;
             }
         }
@@ -736,18 +737,18 @@ public class AttackSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         LOGGER.info("AttackSkill stopped.");
         // Release all keys
         if (client.options != null) {
-            client.options.forwardKey.setPressed(false);
-            client.options.sprintKey.setPressed(false);
-            client.options.jumpKey.setPressed(false);
-            client.options.useKey.setPressed(false);
-            client.options.leftKey.setPressed(false);
-            client.options.rightKey.setPressed(false);
+            client.options.keyUp.setDown(false);
+            client.options.keySprint.setDown(false);
+            client.options.keyJump.setDown(false);
+            client.options.keyUse.setDown(false);
+            client.options.keyLeft.setDown(false);
+            client.options.keyRight.setDown(false);
             // Attack key is no longer used, but ensure released just in case
-            client.options.attackKey.setPressed(false);
+            client.options.keyAttack.setDown(false);
         }
     }
 

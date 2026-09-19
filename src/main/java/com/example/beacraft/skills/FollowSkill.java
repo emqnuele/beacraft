@@ -2,9 +2,9 @@ package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.AbstractClientPlayerEntity;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.world.phys.Vec3;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,7 +45,7 @@ public class FollowSkill implements Skill {
     private boolean once;
 
     private MoveSkill move;
-    private Vec3d lastPathTarget;
+    private Vec3 lastPathTarget;
     private int repathCooldown = 0;
     private int lostTicks = 0;
     private boolean finished = false;
@@ -53,7 +53,7 @@ public class FollowSkill implements Skill {
     private String message = "";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         this.finished = false;
         this.result = "SUCCESS";
         this.message = "";
@@ -79,11 +79,11 @@ public class FollowSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
-        AbstractClientPlayerEntity target = findTarget(client);
+        AbstractClientPlayer target = findTarget(client);
         if (target == null) {
             lostTicks++;
             if (lostTicks > LOST_TIMEOUT_TICKS) {
@@ -132,20 +132,20 @@ public class FollowSkill implements Skill {
         }
     }
 
-    private boolean needsNewPath(AbstractClientPlayerEntity target) {
+    private boolean needsNewPath(AbstractClientPlayer target) {
         if (move == null)
             return repathCooldown <= 0;
         if (lastPathTarget == null)
             return true;
         // only worth recomputing once they have actually walked away
-        return repathCooldown <= 0 && target.getPos().distanceTo(lastPathTarget) > REPATH_DISTANCE;
+        return repathCooldown <= 0 && target.position().distanceTo(lastPathTarget) > REPATH_DISTANCE;
     }
 
-    private void startMoveTo(MinecraftClient client, AbstractClientPlayerEntity target) {
+    private void startMoveTo(Minecraft client, AbstractClientPlayer target) {
         if (move != null)
             move.stop(client);
 
-        Vec3d pos = target.getPos();
+        Vec3 pos = target.position();
         JsonObject params = new JsonObject();
         params.addProperty("x", pos.x);
         params.addProperty("y", pos.y);
@@ -161,9 +161,9 @@ public class FollowSkill implements Skill {
      * Looking at someone is communication, not decoration: it is how a person
      * shows they are paying attention to you.
      */
-    private void faceTarget(MinecraftClient client, AbstractClientPlayerEntity target) {
-        Vec3d eye = client.player.getEyePos();
-        Vec3d to = target.getEyePos();
+    private void faceTarget(Minecraft client, AbstractClientPlayer target) {
+        Vec3 eye = client.player.getEyePosition();
+        Vec3 to = target.getEyePosition();
         double dx = to.x - eye.x;
         double dy = to.y - eye.y;
         double dz = to.z - eye.z;
@@ -171,19 +171,19 @@ public class FollowSkill implements Skill {
 
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
         float pitch = (float) -Math.toDegrees(Math.atan2(dy, horizontal));
-        client.player.setYaw(com.example.beacraft.utils.RotationUtils.smoothAngle(
-                client.player.getYaw(), yaw, 12.0f));
-        client.player.setPitch(com.example.beacraft.utils.RotationUtils.smoothAngle(
-                client.player.getPitch(), pitch, 10.0f));
+        client.player.setYRot(com.example.beacraft.utils.RotationUtils.smoothAngle(
+                client.player.getYRot(), yaw, 12.0f));
+        client.player.setXRot(com.example.beacraft.utils.RotationUtils.smoothAngle(
+                client.player.getXRot(), pitch, 10.0f));
     }
 
-    private AbstractClientPlayerEntity findTarget(MinecraftClient client) {
-        if (client.world == null || client.player == null)
+    private AbstractClientPlayer findTarget(Minecraft client) {
+        if (client.level == null || client.player == null)
             return null;
-        for (AbstractClientPlayerEntity other : client.world.getPlayers()) {
+        for (AbstractClientPlayer other : client.level.players()) {
             if (other == client.player)
                 continue;
-            if (targetUuid != null && other.getUuid().toString().equalsIgnoreCase(targetUuid))
+            if (targetUuid != null && other.getUUID().toString().equalsIgnoreCase(targetUuid))
                 return other;
             if (targetName != null && other.getName().getString().equalsIgnoreCase(targetName))
                 return other;
@@ -195,7 +195,7 @@ public class FollowSkill implements Skill {
         return targetName != null ? targetName : targetUuid;
     }
 
-    private void stopMoving(MinecraftClient client) {
+    private void stopMoving(Minecraft client) {
         if (move != null) {
             move.stop(client);
             move = null;
@@ -210,7 +210,7 @@ public class FollowSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         stopMoving(client);
         finished = true;
     }

@@ -39,7 +39,7 @@ public class BeaCraftMod implements ClientModInitializer {
                 .register(this::onClientTick);
     }
 
-    private void onClientTick(net.minecraft.client.MinecraftClient client) {
+    private void onClientTick(net.minecraft.client.Minecraft client) {
         if (client.player == null)
             return;
 
@@ -92,7 +92,7 @@ public class BeaCraftMod implements ClientModInitializer {
         }
     }
 
-    private void activateAutomation(net.minecraft.client.MinecraftClient client) {
+    private void activateAutomation(net.minecraft.client.Minecraft client) {
         automationEnabled = true;
         tickCounter = 0;
 
@@ -106,7 +106,7 @@ public class BeaCraftMod implements ClientModInitializer {
         LOGGER.info("WebSocket client connected. Automation enabled.");
     }
 
-    private void deactivateAutomation(net.minecraft.client.MinecraftClient client) {
+    private void deactivateAutomation(net.minecraft.client.Minecraft client) {
         automationEnabled = false;
         tickCounter = 0;
 

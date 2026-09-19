@@ -1,7 +1,7 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -11,12 +11,12 @@ public class ChatSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (params.has("message")) {
             String msg = params.get("message").getAsString();
             if (client.player != null) {
                 LOGGER.info("Sending chat message: " + msg);
-                client.player.networkHandler.sendChatMessage(msg);
+                client.player.connection.sendChatMessage(msg);
             }
         } else {
             LOGGER.warn("Chat action missing 'message' parameter");
@@ -27,13 +27,13 @@ public class ChatSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         // No tick logic needed
         finished = true;
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         // Nothing to stop
     }
 

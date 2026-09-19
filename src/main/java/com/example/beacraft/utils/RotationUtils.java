@@ -1,6 +1,6 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.Mth;
 
 public class RotationUtils {
 
@@ -14,7 +14,7 @@ public class RotationUtils {
      * @return The new angle
      */
     public static float smoothAngle(float current, float target, float maxDelta) {
-        float delta = MathHelper.wrapDegrees(target - current);
+        float delta = Mth.wrapDegrees(target - current);
         if (delta > maxDelta) {
             delta = maxDelta;
         }
@@ -28,7 +28,7 @@ public class RotationUtils {
      * Checks if two angles are close enough.
      */
     public static boolean isAngleClose(float current, float target, float tolerance) {
-        float delta = MathHelper.abs(MathHelper.wrapDegrees(target - current));
+        float delta = Mth.abs(Mth.wrapDegrees(target - current));
         return delta <= tolerance;
     }
 

@@ -4,8 +4,8 @@ import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
 
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.PlayerListEntry;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.PlayerInfo;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -60,10 +60,10 @@ public final class ChatListener {
 
         if (sender != null) {
             JsonObject author = new JsonObject();
-            author.addProperty("uuid", sender.getId().toString());
-            author.addProperty("name", sender.getName());
+            author.addProperty("uuid", sender.id().toString());
+            author.addProperty("name", sender.name());
             json.add("author", author);
-            json.addProperty("distance", distanceTo(sender.getId().toString()));
+            json.addProperty("distance", distanceTo(sender.id().toString()));
         }
 
         ActionManager.broadcast(json.toString());
@@ -76,11 +76,11 @@ public final class ChatListener {
      * across the map is not. The attention gate reads this to tell them apart.
      */
     private static double distanceTo(String uuid) {
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client.player == null || client.world == null)
+        Minecraft client = Minecraft.getInstance();
+        if (client.player == null || client.level == null)
             return -1;
-        for (var entity : client.world.getPlayers()) {
-            if (entity.getUuid().toString().equals(uuid)) {
+        for (var entity : client.level.players()) {
+            if (entity.getUUID().toString().equals(uuid)) {
                 return Math.round(entity.distanceTo(client.player) * 10.0) / 10.0;
             }
         }
@@ -94,21 +94,21 @@ public final class ChatListener {
      * suppressed or reworded by the server, so it cannot be the source of truth
      * for who is around.
      */
-    public static void tickPlayerList(MinecraftClient client) {
-        if (client.getNetworkHandler() == null)
+    public static void tickPlayerList(Minecraft client) {
+        if (client.getConnection() == null)
             return;
 
         Set<String> current = new HashSet<>();
-        for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
+        for (PlayerInfo entry : client.getConnection().getOnlinePlayers()) {
             GameProfile profile = entry.getProfile();
-            if (profile == null || profile.getId() == null)
+            if (profile == null || profile.id() == null)
                 continue;
-            String uuid = profile.getId().toString();
+            String uuid = profile.id().toString();
             current.add(uuid);
             // the first pass only learns who is already here: announcing every
             // one of them as a join would be a lie
             if (rosterPrimed && !knownPlayers.contains(uuid)) {
-                broadcastPlayerEvent("join", uuid, profile.getName());
+                broadcastPlayerEvent("join", uuid, profile.name());
             }
         }
 

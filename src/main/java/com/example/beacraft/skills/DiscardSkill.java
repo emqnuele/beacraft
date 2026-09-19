@@ -2,11 +2,11 @@ package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.SmartBlockMatcher;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.screen.PlayerScreenHandler;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,7 +25,7 @@ public class DiscardSkill implements Skill {
     private int dropped;
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         this.itemQuery = params.has("item") ? params.get("item").getAsString() : null;
         this.remaining = params.has("count") ? Math.max(0, params.get("count").getAsInt()) : 0;
         this.discardAll = this.remaining == 0;
@@ -39,7 +39,7 @@ public class DiscardSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
@@ -53,26 +53,26 @@ public class DiscardSkill implements Skill {
             // If another screen is open (e.g. chest), we might want to discard FROM that
             // screen?
             // Usually "discard" means throw from player inventory.
-            // For now, let's stick to PlayerScreenHandler to avoid accidents in containers.
+            // For now, let's stick to InventoryMenu to avoid accidents in containers.
             // If a container is open, dropping might behave differently?
             // Better to close screens first or handle strictly player inventory slots.
 
-            if (client.player.currentScreenHandler != client.player.playerScreenHandler) {
-                client.player.closeHandledScreen();
+            if (client.player.containerMenu != client.player.inventoryMenu) {
+                client.player.closeContainer();
                 timer = 5;
                 return;
             }
 
-            PlayerScreenHandler handler = client.player.playerScreenHandler;
-            int syncId = handler.syncId;
+            InventoryMenu handler = client.player.inventoryMenu;
+            int syncId = handler.containerId;
 
             boolean foundAny = false;
 
             // Iterate through main inventory and hotbar (9-44)
             for (int i = 9; i <= 44; i++) {
-                ItemStack s = handler.getSlot(i).getStack();
+                ItemStack s = handler.getSlot(i).getItem();
                 if (!s.isEmpty()) {
-                    String id = Registries.ITEM.getId(s.getItem()).toString();
+                    String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
                     if (SmartBlockMatcher.countsAs(id, itemQuery)) {
                         // THROW action: button=0 throws one, button=1 the stack.
                         // Vanilla has no "throw exactly N", so whole stacks go
@@ -83,7 +83,7 @@ public class DiscardSkill implements Skill {
 
                         LOGGER.info("Discarding " + (wholeStack ? "stack of " : "1 ") + id
                                 + " from slot " + i);
-                        client.interactionManager.clickSlot(syncId, i, button, SlotActionType.THROW,
+                        client.gameMode.handleContainerInput(syncId, i, button, ContainerInput.THROW,
                                 client.player);
 
                         dropped += thrown;
@@ -119,7 +119,7 @@ public class DiscardSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         finished = true;
     }
 

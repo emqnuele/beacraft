@@ -2,12 +2,12 @@ package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.SmartBlockMatcher;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.screen.GenericContainerScreenHandler;
-import net.minecraft.screen.ScreenHandler;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,7 +23,7 @@ public class ContainerSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         // Mode logic handled by ActionManager instantiating with mode, or we detect
         // from action name?
         // Let's pass mode via init or params?
@@ -46,7 +46,7 @@ public class ContainerSkill implements Skill {
         // Simplest: Add "mode": "store" or "retrieve" to the JSON params in
         // ActionManager call.
 
-        if (client.player == null || client.player.currentScreenHandler == null) {
+        if (client.player == null || client.player.containerMenu == null) {
             LOGGER.warn("ContainerSkill failed: No GUI open.");
             result = "FAILURE_GUI_NOT_OPEN";
             finished = true;
@@ -68,11 +68,11 @@ public class ContainerSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (finished || client.player == null)
             return;
 
-        ScreenHandler handler = client.player.currentScreenHandler;
+        AbstractContainerMenu handler = client.player.containerMenu;
         // Generic container usually has rows.
         // But this works for Shulkers, Barrels, etc too.
 
@@ -82,18 +82,18 @@ public class ContainerSkill implements Skill {
         }
 
         try {
-            int syncId = handler.syncId;
+            int syncId = handler.containerId;
             boolean performedAction = false;
 
             // Iterate slots
             // We need to know which slots are container vs player.
-            // GenericContainerScreenHandler has getRows().
+            // ChestMenu has getRows().
             // slots 0 to (rows*9)-1 are Container.
             // (rows*9) to end are Player.
 
             int containerSlotsEnd = 0;
-            if (handler instanceof GenericContainerScreenHandler) {
-                containerSlotsEnd = ((GenericContainerScreenHandler) handler).getRows() * 9;
+            if (handler instanceof ChestMenu) {
+                containerSlotsEnd = ((ChestMenu) handler).getRowCount() * 9;
             } else {
                 // Fallback / Unknown container?
                 // Most containers follow: inventory at end.
@@ -104,13 +104,13 @@ public class ContainerSkill implements Skill {
             if (isStoreMode) {
                 // Store: Move from Player (containerSlotsEnd -> End) to Chest
                 for (int i = containerSlotsEnd; i < handler.slots.size(); i++) {
-                    ItemStack s = handler.getSlot(i).getStack();
+                    ItemStack s = handler.getSlot(i).getItem();
                     if (!s.isEmpty()) {
-                        String id = Registries.ITEM.getId(s.getItem()).toString();
+                        String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
                         if (SmartBlockMatcher.countsAs(id, itemQuery)) {
                             // Found item to store
                             LOGGER.info("Storing " + id + " from slot " + i);
-                            client.interactionManager.clickSlot(syncId, i, 0, SlotActionType.QUICK_MOVE, client.player);
+                            client.gameMode.handleContainerInput(syncId, i, 0, ContainerInput.QUICK_MOVE, client.player);
                             // Only one click per tick to be safe/natural
                             performedAction = true;
                             timer = 5;
@@ -121,13 +121,13 @@ public class ContainerSkill implements Skill {
             } else {
                 // Retrieve: Move from Chest (0 -> containerSlotsEnd) to Player
                 for (int i = 0; i < containerSlotsEnd; i++) {
-                    ItemStack s = handler.getSlot(i).getStack();
+                    ItemStack s = handler.getSlot(i).getItem();
                     if (!s.isEmpty()) {
-                        String id = Registries.ITEM.getId(s.getItem()).toString();
+                        String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
                         if (SmartBlockMatcher.countsAs(id, itemQuery)) {
                             // Found item to retrieve
                             LOGGER.info("Retrieving " + id + " from slot " + i);
-                            client.interactionManager.clickSlot(syncId, i, 0, SlotActionType.QUICK_MOVE, client.player);
+                            client.gameMode.handleContainerInput(syncId, i, 0, ContainerInput.QUICK_MOVE, client.player);
                             performedAction = true;
                             timer = 5;
                             break;
@@ -150,7 +150,7 @@ public class ContainerSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         finished = true;
     }
 

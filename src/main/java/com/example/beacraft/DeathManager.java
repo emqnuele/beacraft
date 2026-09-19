@@ -2,9 +2,9 @@ package com.example.beacraft;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,8 +23,8 @@ public class DeathManager {
     private static State currentState = State.ALIVE;
     private static int timer = 0;
 
-    // Black Box (Snapshot)
-    private static Vec3d lastDeathPos = null;
+    // Black AABB (Snapshot)
+    private static Vec3 lastDeathPos = null;
     private static String lastDimension = "";
     private static String lastKiller = "Unknown";
     private static List<String> lastLostItems = new ArrayList<>();
@@ -35,14 +35,14 @@ public class DeathManager {
         timer = 0;
     }
 
-    public static void tick(MinecraftClient client) {
-        if (client.player == null || client.world == null)
+    public static void tick(Minecraft client) {
+        if (client.player == null || client.level == null)
             return;
 
         switch (currentState) {
             case ALIVE:
-                if (client.player.isDead() || client.player.getHealth() <= 0) {
-                    LOGGER.info("Death Detected! Initializing Black Box Snapshot...");
+                if (client.player.isDeadOrDying() || client.player.getHealth() <= 0) {
+                    LOGGER.info("Death Detected! Initializing Black AABB Snapshot...");
                     snapshot(client);
 
                     // 1. Notify LLM Immediately
@@ -67,7 +67,7 @@ public class DeathManager {
                     timer--;
                 } else {
                     LOGGER.info("Cinematic wait over. Requesting Respawn...");
-                    client.player.requestRespawn();
+                    client.player.respawn();
                     currentState = State.RESPAWNING;
                     timer = 20; // Timeout/Buffer
                 }
@@ -84,15 +84,15 @@ public class DeathManager {
         }
     }
 
-    private static void snapshot(MinecraftClient client) {
+    private static void snapshot(Minecraft client) {
         // 1. Position
-        lastDeathPos = client.player.getPos();
-        String dimKey = client.world.getRegistryKey().getValue().toString();
+        lastDeathPos = client.player.position();
+        String dimKey = client.level.dimension().getValue().toString();
         lastDimension = dimKey;
 
         // 2. Killer
-        if (client.player.getAttacker() != null) {
-            lastKiller = client.player.getAttacker().getName().getString();
+        if (client.player.getLastHurtByMob() != null) {
+            lastKiller = client.player.getLastHurtByMob().getName().getString();
         } else {
             // Try to infer from recent damage source if accessible, but client-side is
             // limited.
@@ -112,15 +112,15 @@ public class DeathManager {
         // If it's empty, so be it.
 
         lastLostItems.clear();
-        for (int i = 0; i < client.player.getInventory().size(); i++) {
-            ItemStack stack = client.player.getInventory().getStack(i);
+        for (int i = 0; i < client.player.getInventory().getContainerSize(); i++) {
+            ItemStack stack = client.player.getInventory().getItem(i);
             if (!stack.isEmpty()) {
                 lastLostItems.add(stack.getItem().getName().getString() + " x" + stack.getCount());
             }
         }
     }
 
-    private static void broadcastDeathEvent(MinecraftClient client) {
+    private static void broadcastDeathEvent(Minecraft client) {
         JsonObject json = new JsonObject();
         json.addProperty("type", "death_event");
         // a status too: the packet carried a full account of the death — cause,

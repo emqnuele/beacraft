@@ -1,12 +1,12 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,7 +27,7 @@ public class InteractBlockSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (!params.has("x") || !params.has("y") || !params.has("z")) {
             LOGGER.error("InteractBlockSkill missing parameters");
             result = "FAILURE_MISSING_ARGS";
@@ -43,10 +43,10 @@ public class InteractBlockSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == State.FINISHED)
             return;
-        if (client.player == null || client.world == null)
+        if (client.player == null || client.level == null)
             return;
 
         switch (state) {
@@ -56,7 +56,7 @@ public class InteractBlockSkill implements Skill {
 
             case LOOKING:
                 // Simple look at center of block
-                Vec3d targetCenter = new Vec3d(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
+                Vec3 targetCenter = new Vec3(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
                 lookAt(client, targetCenter);
 
                 // Allow a tick for rotation to "settle" or just proceed
@@ -79,13 +79,13 @@ public class InteractBlockSkill implements Skill {
                 // For simplicity: Direction.UP if generic, or calculated face.
 
                 BlockHitResult hitResult = new BlockHitResult(
-                        new Vec3d(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5),
+                        new Vec3(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5),
                         Direction.UP,
                         targetPos,
                         false);
 
-                client.interactionManager.interactBlock(client.player, Hand.MAIN_HAND, hitResult);
-                client.player.swingHand(Hand.MAIN_HAND);
+                client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitResult);
+                client.player.swing(InteractionHand.MAIN_HAND);
 
                 timer = 10; // Wait to see if GUI opens
                 state = State.WAIT;
@@ -103,8 +103,8 @@ public class InteractBlockSkill implements Skill {
         }
     }
 
-    private void lookAt(MinecraftClient client, Vec3d target) {
-        Vec3d playerPos = client.player.getEyePos();
+    private void lookAt(Minecraft client, Vec3 target) {
+        Vec3 playerPos = client.player.getEyePosition();
         double dX = target.x - playerPos.x;
         double dY = target.y - playerPos.y;
         double dZ = target.z - playerPos.z;
@@ -113,12 +113,12 @@ public class InteractBlockSkill implements Skill {
         float yaw = (float) (Math.atan2(dZ, dX) * 180.0 / Math.PI) - 90.0f;
         float pitch = (float) (-(Math.atan2(dY, dist) * 180.0 / Math.PI));
 
-        client.player.setYaw(yaw);
-        client.player.setPitch(pitch);
+        client.player.setYRot(yaw);
+        client.player.setXRot(pitch);
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         state = State.FINISHED;
     }
 

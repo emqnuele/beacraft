@@ -47,6 +47,7 @@ def targetJavaVersion = project.java_version.toInteger()
 tasks.withType(JavaCompile).configureEach {
 	it.options.encoding = "UTF-8"
 	it.options.release.set(targetJavaVersion)
+	it.options.compilerArgs << "-Xmaxerrs" << "500"
 }
 
 // the pathfinding core is deliberately free of the client, so it runs here

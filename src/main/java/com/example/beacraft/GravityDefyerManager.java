@@ -1,13 +1,13 @@
 package com.example.beacraft;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.Items;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.Items;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.ClipContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,8 +35,8 @@ public class GravityDefyerManager {
         originalSlot = -1;
     }
 
-    public static void tick(MinecraftClient client) {
-        if (client.player == null || client.world == null)
+    public static void tick(Minecraft client) {
+        if (client.player == null || client.level == null)
             return;
 
         switch (currentState) {
@@ -53,7 +53,7 @@ public class GravityDefyerManager {
                 break;
 
             case WAITING_FOR_LANDING:
-                if (client.player.isOnGround() || client.player.isInFluid()) {
+                if (client.player.onGround() || client.player.isInFluid()) {
                     LOGGER.info("GravityDefyer: Landed! Waiting to recover water...");
                     recoveryTimer = 5; // Wait a bit to ensure server registered the placed water and landing
                     currentState = State.RECOVERY;
@@ -70,7 +70,7 @@ public class GravityDefyerManager {
         }
     }
 
-    private static void checkFall(MinecraftClient client) {
+    private static void checkFall(Minecraft client) {
         // 1. Fall Condition
         if (client.player.fallDistance > 3.0) {
 
@@ -84,7 +84,7 @@ public class GravityDefyerManager {
             HitResult hit = raycastDown(client, 5.0); // Check 5 blocks down
 
             if (hit.getType() == HitResult.Type.BLOCK) {
-                double distToGround = client.player.getPos().y - hit.getPos().y;
+                double distToGround = client.player.position().y - hit.getLocation().y;
 
                 // Trigger clutch if close to ground (< 4 blocks) but fast enough
                 if (distToGround < 4.0) {
@@ -93,7 +93,7 @@ public class GravityDefyerManager {
 
                     waterSlot = slot;
                     maxFallDist = client.player.fallDistance;
-                    originalSlot = client.player.getInventory().selectedSlot;
+                    originalSlot = client.player.getInventory().getSelectedSlot();
 
                     performClutch(client);
                 }
@@ -101,7 +101,7 @@ public class GravityDefyerManager {
         }
     }
 
-    private static void performClutch(MinecraftClient client) {
+    private static void performClutch(Minecraft client) {
         currentState = State.WAITING_FOR_LANDING;
 
         // 1. Interrupt EVERYTHING (Silently, we send our own alert)
@@ -109,69 +109,69 @@ public class GravityDefyerManager {
 
         // 2. Prepare Match
         // Force Pitch 90 (Look Down)
-        client.player.setPitch(90.0f);
+        client.player.setXRot(90.0f);
 
         // Swap slot
-        if (client.player.getInventory().selectedSlot != waterSlot) {
-            client.player.getInventory().selectedSlot = waterSlot;
-            client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(waterSlot));
+        if (client.player.getInventory().getSelectedSlot() != waterSlot) {
+            client.player.getInventory().getSelectedSlot() = waterSlot;
+            client.getConnection().send(new ServerboundSetCarriedItemPacket(waterSlot));
         }
 
         // 3. Place Water
         // We use interactItem.
         // Note: interactItem needs to know used hand. Main hand.
-        client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
-        client.player.swingHand(Hand.MAIN_HAND);
+        client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
+        client.player.swing(InteractionHand.MAIN_HAND);
 
         // Send Notification
         notifyServer(client, true, false);
     }
 
-    private static void pickupWater(MinecraftClient client) {
+    private static void pickupWater(Minecraft client) {
         // We are looking down (hopefully still, or we assume logic holds).
         // Actually, user might have moved mouse.
         // We should ensure we look down again?
         // Let's try to pick up.
 
-        client.player.setPitch(90.0f);
-        client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
-        client.player.swingHand(Hand.MAIN_HAND);
+        client.player.setXRot(90.0f);
+        client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
+        client.player.swing(InteractionHand.MAIN_HAND);
 
         LOGGER.info("GravityDefyer: Water recovered.");
 
         // Restore slot? Or keep bucket?
         // Let's restore original slot for seamlessness?
         // User didn't explicitly ask, but it's polite.
-        if (originalSlot != -1 && originalSlot != client.player.getInventory().selectedSlot) {
-            client.player.getInventory().selectedSlot = originalSlot;
-            client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(originalSlot));
+        if (originalSlot != -1 && originalSlot != client.player.getInventory().getSelectedSlot()) {
+            client.player.getInventory().getSelectedSlot() = originalSlot;
+            client.getConnection().send(new ServerboundSetCarriedItemPacket(originalSlot));
         }
 
         notifyServer(client, true, true);
         currentState = State.IDLE;
     }
 
-    private static int findWaterBucketInHotbar(MinecraftClient client) {
+    private static int findWaterBucketInHotbar(Minecraft client) {
         for (int i = 0; i < 9; i++) {
-            if (client.player.getInventory().getStack(i).getItem() == Items.WATER_BUCKET) {
+            if (client.player.getInventory().getItem(i).getItem() == Items.WATER_BUCKET) {
                 return i;
             }
         }
         return -1;
     }
 
-    private static HitResult raycastDown(MinecraftClient client, double distance) {
-        Vec3d start = client.player.getEyePos();
-        Vec3d end = start.add(0, -distance, 0); // Straight down
-        return client.world.raycast(new RaycastContext(
+    private static HitResult raycastDown(Minecraft client, double distance) {
+        Vec3 start = client.player.getEyePosition();
+        Vec3 end = start.add(0, -distance, 0); // Straight down
+        return client.level.clip(new ClipContext(
                 start,
                 end,
-                RaycastContext.ShapeType.COLLIDER,
-                RaycastContext.FluidHandling.NONE,
+                ClipContext.Block.COLLIDER,
+                ClipContext.Fluid.NONE,
                 client.player));
     }
 
-    private static void notifyServer(MinecraftClient client, boolean success, boolean recovered) {
+    private static void notifyServer(Minecraft client, boolean success, boolean recovered) {
         JsonObject alert = new JsonObject();
         alert.addProperty("status", "INTERRUPTED");
         alert.addProperty("reason", "Gravity Clutch Performed");

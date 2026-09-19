@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 /**
  * A* over standing positions. A node is where the player's feet are; an edge is
@@ -133,12 +133,12 @@ public final class Pathfinder {
             }
         }
 
-        if (options.allowPillaring() && bodyFits(p.up(), world) && world.isPassable(p.up(2))) {
-            add(moves, from, goal, p.up(), PathNode.ActionType.PILLAR, PILLAR_COST, world);
+        if (options.allowPillaring() && bodyFits(p.above(), world) && world.isPassable(p.above(2))) {
+            add(moves, from, goal, p.above(), PathNode.ActionType.PILLAR, PILLAR_COST, world);
         }
 
         if (options.allowMining()) {
-            BlockPos below = p.down();
+            BlockPos below = p.below();
             double breaking = world.breakCost(below);
             if (world.isSolid(below) && Double.isFinite(breaking) && standable(below, world)) {
                 add(moves, from, goal, below, PathNode.ActionType.MINE_DOWN,
@@ -152,7 +152,7 @@ public final class Pathfinder {
     private static void horizontal(List<PathNode> moves, PathNode from, BlockPos goal, WorldOracle world,
             PathOptions options, int dx, int dz, double stepCost, boolean cardinal) {
         BlockPos p = from.pos;
-        BlockPos target = p.add(dx, 0, dz);
+        BlockPos target = p.offset(dx, 0, dz);
 
         if (bodyFits(target, world)) {
             if (standable(target, world)) {
@@ -182,15 +182,15 @@ public final class Pathfinder {
             return; // diagonal jumps and diagonal mining are not reliable in vanilla movement
         }
 
-        BlockPos stepUp = target.up();
+        BlockPos stepUp = target.above();
         if (world.isSolid(target) && bodyFits(stepUp, world) && standable(stepUp, world)
-                && world.isPassable(p.up(2))) {
+                && world.isPassable(p.above(2))) {
             add(moves, from, goal, stepUp, PathNode.ActionType.JUMP, stepCost + JUMP_SURCHARGE, world);
             return;
         }
 
         if (options.allowMining() && standable(target, world)) {
-            double breaking = world.breakCost(target) + world.breakCost(target.up());
+            double breaking = world.breakCost(target) + world.breakCost(target.above());
             if (Double.isFinite(breaking)) {
                 add(moves, from, goal, target, PathNode.ActionType.MINE,
                         stepCost + MINE_SURCHARGE + breaking, world);
@@ -206,8 +206,8 @@ public final class Pathfinder {
 
     /** The player is two blocks tall, and neither of them may be something that hurts. */
     private static boolean bodyFits(BlockPos feet, WorldOracle world) {
-        return world.isPassable(feet) && world.isPassable(feet.up())
-                && !world.isHazard(feet) && !world.isHazard(feet.up());
+        return world.isPassable(feet) && world.isPassable(feet.above())
+                && !world.isHazard(feet) && !world.isHazard(feet.above());
     }
 
     /** Something to stand on, or water to swim in. */
@@ -215,7 +215,7 @@ public final class Pathfinder {
         if (world.isWater(feet)) {
             return true;
         }
-        BlockPos support = feet.down();
+        BlockPos support = feet.below();
         if (world.isHazard(support)) {
             return false;
         }
@@ -224,14 +224,14 @@ public final class Pathfinder {
 
     /** Walking diagonally past a corner clips the block; require both sides open. */
     private static boolean canCutCorner(BlockPos p, int dx, int dz, WorldOracle world) {
-        return bodyFits(p.add(dx, 0, 0), world) && bodyFits(p.add(0, 0, dz), world);
+        return bodyFits(p.offset(dx, 0, 0), world) && bodyFits(p.offset(0, 0, dz), world);
     }
 
     private static BlockPos firstFooting(BlockPos from, WorldOracle world, int maxFall) {
         for (int drop = 1; drop <= maxFall; drop++) {
-            BlockPos below = from.down(drop);
+            BlockPos below = from.below(drop);
             if (world.isSolid(below) || world.isWater(below)) {
-                BlockPos landing = world.isWater(below) ? below : below.up();
+                BlockPos landing = world.isWater(below) ? below : below.above();
                 return bodyFits(landing, world) && standable(landing, world) ? landing : null;
             }
         }
@@ -241,10 +241,10 @@ public final class Pathfinder {
     private static boolean nearHazard(BlockPos feet, WorldOracle world) {
         for (int[] dir : CARDINALS) {
             BlockPos side = feet.add(dir[0], 0, dir[1]);
-            if (world.isHazard(side) || world.isHazard(side.up())) {
+            if (world.isHazard(side) || world.isHazard(side.above())) {
                 return true;
             }
         }
-        return world.isHazard(feet.down());
+        return world.isHazard(feet.below());
     }
 }

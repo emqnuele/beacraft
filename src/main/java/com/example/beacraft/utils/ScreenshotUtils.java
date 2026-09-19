@@ -2,9 +2,9 @@ package com.example.beacraft.utils;
 
 import com.example.beacraft.SimpleWebSocketServer;
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gl.Framebuffer;
-import net.minecraft.client.texture.NativeImage;
+import net.minecraft.client.Minecraft;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.NativeImage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,8 +16,8 @@ import java.util.Base64;
 public class ScreenshotUtils {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-screenshot");
 
-    public static void captureAndBroadcast(MinecraftClient client, SimpleWebSocketServer server) {
-        if (client.getFramebuffer() == null)
+    public static void captureAndBroadcast(Minecraft client, SimpleWebSocketServer server) {
+        if (client.getMainRenderTarget() == null)
             return;
 
         // Execute on Render Thread to be safe with OpenGL context
@@ -38,12 +38,12 @@ public class ScreenshotUtils {
         });
     }
 
-    private static String captureBase64(MinecraftClient client, int targetWidth) throws IOException {
-        Framebuffer framebuffer = client.getFramebuffer();
+    private static String captureBase64(Minecraft client, int targetWidth) throws IOException {
+        RenderTarget framebuffer = client.getMainRenderTarget();
         int width = client.getWindow().getFramebufferWidth();
         int height = client.getWindow().getFramebufferHeight();
 
-        // 1. Read Framebuffer
+        // 1. Read RenderTarget
         NativeImage img = new NativeImage(width, height, false);
         RenderSystem.bindTexture(framebuffer.getColorAttachment());
         img.loadFromTextureImage(0, false);
@@ -72,7 +72,7 @@ public class ScreenshotUtils {
 
         // 3. Encode via Temp File (Robustness)
         File tempFile = File.createTempFile("beacraft_shot", ".png");
-        resized.writeTo(tempFile);
+        resized.writeToFile(tempFile);
         resized.close(); // Free resized
 
         // 4. Read and Base64

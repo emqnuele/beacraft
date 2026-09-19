@@ -1,15 +1,15 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.BlockItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +19,7 @@ public class PlaceSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         String blockName = params.has("block") ? params.get("block").getAsString() : null;
 
         if (params.has("x") && params.has("y") && params.has("z")) {
@@ -47,7 +47,7 @@ public class PlaceSkill implements Skill {
                     }
                 } else {
                     // Auto-Switch if holding a tool/air
-                    ItemStack main = client.player.getMainHandStack();
+                    ItemStack main = client.player.getMainHandItem();
                     if (main.isEmpty() || !(main.getItem() instanceof BlockItem)) {
                         boolean found = selectFirstBlockInHotbar(client);
                         if (!found && main.isEmpty()) {
@@ -66,14 +66,14 @@ public class PlaceSkill implements Skill {
                 lookAt(client, pos.getX() + 0.5, pos.getZ() + 0.5);
 
                 BlockHitResult hitResult = new BlockHitResult(
-                        new Vec3d(pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5),
+                        new Vec3(pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5),
                         Direction.UP,
                         pos,
                         false);
 
-                if (client.interactionManager != null) {
-                    client.interactionManager.interactBlock(client.player, Hand.MAIN_HAND, hitResult);
-                    client.player.swingHand(Hand.MAIN_HAND);
+                if (client.gameMode != null) {
+                    client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitResult);
+                    client.player.swing(InteractionHand.MAIN_HAND);
                 }
                 finished = true;
             });
@@ -85,15 +85,15 @@ public class PlaceSkill implements Skill {
     }
 
     // Helpers copied from ActionManager
-    private boolean selectItemInHotbar(MinecraftClient client, String itemNamePart) {
+    private boolean selectItemInHotbar(Minecraft client, String itemNamePart) {
         // Normalize: "Yellow Terracotta" -> "yellow_terracotta"
         String query = itemNamePart.toLowerCase().replace(" ", "_");
 
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getStack(i);
-            String id = Registries.ITEM.getId(stack.getItem()).toString().toLowerCase();
+            ItemStack stack = client.player.getInventory().getItem(i);
+            String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
             if (id.contains(query)) {
-                client.player.getInventory().selectedSlot = i;
+                client.player.getInventory().getSelectedSlot() = i;
                 LOGGER.info("Selected item " + id + " in slot " + i);
                 return true;
             }
@@ -101,11 +101,11 @@ public class PlaceSkill implements Skill {
         return false;
     }
 
-    private boolean selectFirstBlockInHotbar(MinecraftClient client) {
+    private boolean selectFirstBlockInHotbar(Minecraft client) {
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getStack(i);
+            ItemStack stack = client.player.getInventory().getItem(i);
             if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) {
-                client.player.getInventory().selectedSlot = i;
+                client.player.getInventory().getSelectedSlot() = i;
                 LOGGER.info("Selected first block found in slot " + i);
                 return true;
             }
@@ -113,24 +113,24 @@ public class PlaceSkill implements Skill {
         return false;
     }
 
-    private void lookAt(MinecraftClient client, double x, double z) {
+    private void lookAt(Minecraft client, double x, double z) {
         if (client.player != null) {
-            Vec3d pPos = client.player.getPos();
+            Vec3 pPos = client.player.position();
             double dx = x - pPos.x;
             double dz = z - pPos.z;
             float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
-            client.player.setYaw(targetYaw);
-            client.player.setPitch(0);
+            client.player.setYRot(targetYaw);
+            client.player.setXRot(0);
         }
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         // Instant action
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         // Instant action
     }
 

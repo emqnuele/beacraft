@@ -4,17 +4,17 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.PlayerListEntry;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.Map;
@@ -23,8 +23,8 @@ import java.util.TreeMap;
 public class GameStateGatherer {
     private static final Gson gson = new Gson();
 
-    public static String captureGamePacket(MinecraftClient client) {
-        if (client.player == null || client.world == null)
+    public static String captureGamePacket(Minecraft client) {
+        if (client.player == null || client.level == null)
             return "{}";
 
         JsonObject json = new JsonObject();
@@ -37,14 +37,14 @@ public class GameStateGatherer {
 
         // Player
         JsonObject playerJson = new JsonObject();
-        PlayerEntity p = client.player;
+        Player p = client.player;
         playerJson.addProperty("name", p.getName().getString());
         // her own uuid: without it she cannot tell her own chat messages from
         // everyone else's, and would end up answering herself
-        playerJson.addProperty("uuid", p.getUuid().toString());
+        playerJson.addProperty("uuid", p.getUUID().toString());
         playerJson.addProperty("health", p.getHealth());
-        playerJson.addProperty("food", p.getHungerManager().getFoodLevel());
-        playerJson.addProperty("saturation", p.getHungerManager().getSaturationLevel());
+        playerJson.addProperty("food", p.getFoodData().getFoodLevel());
+        playerJson.addProperty("saturation", p.getFoodData().getSaturationLevel());
 
         JsonObject pos = new JsonObject();
         pos.addProperty("x", p.getX());
@@ -53,26 +53,26 @@ public class GameStateGatherer {
         playerJson.add("position", pos);
 
         JsonObject rot = new JsonObject();
-        rot.addProperty("yaw", p.getYaw());
-        rot.addProperty("pitch", p.getPitch());
+        rot.addProperty("yaw", p.getYRot());
+        rot.addProperty("pitch", p.getXRot());
         playerJson.add("rotation", rot);
 
         playerJson.addProperty("is_alive", p.isAlive());
         // Simple heuristic for moving: velocity is not zero (approx)
-        playerJson.addProperty("is_moving", p.getVelocity().lengthSquared() > 0.001);
+        playerJson.addProperty("is_moving", p.getDeltaMovement().lengthSquared() > 0.001);
 
         json.add("player", playerJson);
 
         // Inventory
         JsonObject inv = new JsonObject();
-        inv.addProperty("selected_slot", p.getInventory().selectedSlot);
-        inv.add("hand_main", itemStackToJson(p.getMainHandStack()));
-        inv.add("hand_off", itemStackToJson(p.getOffHandStack()));
+        inv.addProperty("selected_slot", p.getInventory().getSelectedSlot());
+        inv.add("hand_main", itemStackToJson(p.getMainHandItem()));
+        inv.add("hand_off", itemStackToJson(p.getOffhandItem()));
 
         // Hotbar array (0-8)
         JsonArray hotbar = new JsonArray();
         for (int i = 0; i < 9; i++) {
-            JsonObject slotObj = itemStackToJson(p.getInventory().getStack(i));
+            JsonObject slotObj = itemStackToJson(p.getInventory().getItem(i));
             slotObj.addProperty("slot", i);
             hotbar.add(slotObj);
         }
@@ -81,7 +81,7 @@ public class GameStateGatherer {
         // Main Inventory (9-35)
         JsonArray mainInv = new JsonArray();
         for (int i = 9; i < 36; i++) {
-            JsonObject slotObj = itemStackToJson(p.getInventory().getStack(i));
+            JsonObject slotObj = itemStackToJson(p.getInventory().getItem(i));
             slotObj.addProperty("slot", i);
             mainInv.add(slotObj);
         }
@@ -102,7 +102,7 @@ public class GameStateGatherer {
         craftingContext.add("craftable_2x2", c2x2);
 
         // 3x3 Crafting (Only if Crafting Table is open)
-        if (client.player.currentScreenHandler instanceof net.minecraft.screen.CraftingScreenHandler) {
+        if (client.player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu) {
             List<RecipeCalculator.CraftableResult> craftable3x3 = RecipeCalculator.getCraftableItems(client, 3, 3);
             JsonArray c3x3 = new JsonArray();
             for (var r : craftable3x3) {
@@ -125,23 +125,23 @@ public class GameStateGatherer {
 
         // Entities
         JsonArray entitiesJson = new JsonArray();
-        Vec3d pPos = p.getPos();
+        Vec3 pPos = p.position();
         // 20 block radius for entities
-        List<Entity> entities = client.world.getOtherEntities(p,
-                new Box(pPos.subtract(20, 20, 20), pPos.add(20, 20, 20)));
+        List<Entity> entities = client.level.getOtherEntities(p,
+                new AABB(pPos.subtract(20, 20, 20), pPos.add(20, 20, 20)));
         for (Entity e : entities) {
             JsonObject ent = new JsonObject();
             ent.addProperty("id", e.getId());
-            ent.addProperty("type", Registries.ENTITY_TYPE.getId(e.getType()).toString());
+            ent.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
             ent.addProperty("name", e.getName().getString());
 
             // A player is not a mob with a nicer name. Without the UUID there is
             // no stable identity, and with no identity the whole social layer on
             // the Python side (roster, person cards, attention) stays switched
             // off exactly where it would matter most.
-            if (e instanceof PlayerEntity) {
+            if (e instanceof Player) {
                 ent.addProperty("is_player", true);
-                ent.addProperty("uuid", e.getUuid().toString());
+                ent.addProperty("uuid", e.getUUID().toString());
             }
 
             JsonObject ePos = new JsonObject();
@@ -164,34 +164,34 @@ public class GameStateGatherer {
 
         // GUI State
         JsonObject guiState = new JsonObject();
-        if (client.player.currentScreenHandler != null
-                && client.player.currentScreenHandler != client.player.playerScreenHandler) {
+        if (client.player.containerMenu != null
+                && client.player.containerMenu != client.player.inventoryMenu) {
             guiState.addProperty("is_open", true);
-            var handler = client.player.currentScreenHandler;
+            var handler = client.player.containerMenu;
 
             String type = "unknown";
             JsonObject content = new JsonObject();
 
-            if (handler instanceof net.minecraft.screen.FurnaceScreenHandler) {
+            if (handler instanceof net.minecraft.world.inventory.FurnaceMenu) {
                 type = "furnace";
                 // Slot 0: Input, 1: Fuel, 2: Output
-                content.add("input_slot", itemStackToJson(handler.getSlot(0).getStack()));
-                content.add("fuel_slot", itemStackToJson(handler.getSlot(1).getStack()));
-                content.add("output_slot", itemStackToJson(handler.getSlot(2).getStack()));
+                content.add("input_slot", itemStackToJson(handler.getSlot(0).getItem()));
+                content.add("fuel_slot", itemStackToJson(handler.getSlot(1).getItem()));
+                content.add("output_slot", itemStackToJson(handler.getSlot(2).getItem()));
 
                 // Progress relies on property delegates which might be harder to access
                 // directly without mapping
                 // But typically properties are synced.
                 // For now, let's omit progress or try to read it if possible (often protected).
 
-            } else if (handler instanceof net.minecraft.screen.GenericContainerScreenHandler) {
+            } else if (handler instanceof net.minecraft.world.inventory.ChestMenu) {
                 type = "chest"; // or barrel, shulker
-                net.minecraft.screen.GenericContainerScreenHandler chest = (net.minecraft.screen.GenericContainerScreenHandler) handler;
+                net.minecraft.world.inventory.ChestMenu chest = (net.minecraft.world.inventory.ChestMenu) handler;
                 // Rows * 9
                 JsonArray items = new JsonArray();
-                int rows = chest.getRows();
+                int rows = chest.getRowCount();
                 for (int i = 0; i < rows * 9; i++) {
-                    ItemStack s = chest.getSlot(i).getStack();
+                    ItemStack s = chest.getSlot(i).getItem();
                     if (!s.isEmpty()) {
                         JsonObject io = itemStackToJson(s);
                         io.addProperty("slot", i);
@@ -200,14 +200,14 @@ public class GameStateGatherer {
                 }
                 content.add("items", items);
 
-            } else if (handler instanceof net.minecraft.screen.CraftingScreenHandler) {
+            } else if (handler instanceof net.minecraft.world.inventory.CraftingMenu) {
                 type = "crafting_table";
                 // 3x3 Grid
                 JsonArray grid = new JsonArray();
                 // Slot 0 is result. 1-9 are grid.
-                content.add("result_slot", itemStackToJson(handler.getSlot(0).getStack()));
+                content.add("result_slot", itemStackToJson(handler.getSlot(0).getItem()));
                 for (int i = 1; i <= 9; i++) {
-                    ItemStack s = handler.getSlot(i).getStack();
+                    ItemStack s = handler.getSlot(i).getItem();
                     contextSlot(grid, i, s);
                 }
                 content.add("grid", grid);
@@ -244,23 +244,23 @@ public class GameStateGatherer {
      * liquids, workstations) and the ground and ceiling she actually stands
      * between; count the rest.
      */
-    private static JsonObject captureLidar(MinecraftClient client, PlayerEntity p) {
+    private static JsonObject captureLidar(Minecraft client, Player p) {
         JsonObject lidar = new JsonObject();
         lidar.addProperty("radius", LIDAR_RADIUS);
 
         JsonArray notable = new JsonArray();
         Map<String, Integer> bulk = new TreeMap<>();
-        BlockPos origin = p.getBlockPos();
+        BlockPos origin = p.blockPosition();
 
         for (int x = -LIDAR_RADIUS; x <= LIDAR_RADIUS; x++) {
             for (int y = -LIDAR_RADIUS; y <= LIDAR_RADIUS; y++) {
                 for (int z = -LIDAR_RADIUS; z <= LIDAR_RADIUS; z++) {
-                    BlockPos target = origin.add(x, y, z);
-                    BlockState state = client.world.getBlockState(target);
+                    BlockPos target = origin.offset(x, y, z);
+                    BlockState state = client.level.getBlockState(target);
                     if (state.isAir())
                         continue;
 
-                    String id = Registries.BLOCK.getId(state.getBlock()).toString();
+                    String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
                     if (isInteresting(id)) {
                         JsonObject b = new JsonObject();
                         b.addProperty("x", target.getX());
@@ -287,9 +287,9 @@ public class GameStateGatherer {
         // what she is standing on and what is over her head: the two blocks that
         // decide whether she can walk and whether she can jump
         lidar.addProperty("standing_on",
-                shortName(Registries.BLOCK.getId(client.world.getBlockState(origin.down()).getBlock()).toString()));
+                shortName(BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(origin.below()).getBlock()).toString()));
         lidar.addProperty("above_head",
-                shortName(Registries.BLOCK.getId(client.world.getBlockState(origin.up(2)).getBlock()).toString()));
+                shortName(BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(origin.above(2)).getBlock()).toString()));
         return lidar;
     }
 
@@ -307,17 +307,17 @@ public class GameStateGatherer {
     }
 
     /** Everyone on the server, from the tab list — render distance or not. */
-    private static JsonArray capturePlayerList(MinecraftClient client) {
+    private static JsonArray capturePlayerList(Minecraft client) {
         JsonArray players = new JsonArray();
-        if (client.getNetworkHandler() == null)
+        if (client.getConnection() == null)
             return players;
-        for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
+        for (PlayerInfo entry : client.getConnection().getOnlinePlayers()) {
             GameProfile profile = entry.getProfile();
-            if (profile == null || profile.getId() == null)
+            if (profile == null || profile.id() == null)
                 continue;
             JsonObject player = new JsonObject();
-            player.addProperty("uuid", profile.getId().toString());
-            player.addProperty("name", profile.getName());
+            player.addProperty("uuid", profile.id().toString());
+            player.addProperty("name", profile.name());
             players.add(player);
         }
         return players;
@@ -337,9 +337,9 @@ public class GameStateGatherer {
             obj.addProperty("item", "minecraft:air");
             obj.addProperty("count", 0);
         } else {
-            obj.addProperty("item", Registries.ITEM.getId(stack.getItem()).toString());
+            obj.addProperty("item", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
             obj.addProperty("count", stack.getCount());
-            if (stack.isDamageable()) {
+            if (stack.isDamageableItem()) {
                 obj.addProperty("durability", stack.getMaxDamage() - stack.getDamage());
             }
         }

@@ -1,17 +1,17 @@
 package com.example.beacraft.skills;
 
 import com.google.gson.JsonObject;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.BlockItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.registry.Registries;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.core.registries.BuiltInRegistries;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,7 +46,7 @@ public class PillarSkill implements Skill {
     private int startYInt = -1;
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         if (params.has("height")) {
             targetHeight = params.get("height").getAsInt();
         } else {
@@ -65,16 +65,16 @@ public class PillarSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == State.FINISHED)
             return;
-        if (client.player == null || client.world == null) {
+        if (client.player == null || client.level == null) {
             finished();
             return;
         }
 
         if (startYInt == -1)
-            startYInt = client.player.getBlockPos().getY();
+            startYInt = client.player.blockPosition().getY();
         if (waitTicks > 0) {
             waitTicks--;
             return;
@@ -83,7 +83,7 @@ public class PillarSkill implements Skill {
         switch (state) {
             case ALIGN:
                 // Center player (Crucial for stacking)
-                Vec3d pos = client.player.getPos();
+                Vec3 pos = client.player.position();
                 double targetX = Math.floor(pos.x) + 0.5;
                 double targetZ = Math.floor(pos.z) + 0.5;
                 double dx = targetX - pos.x;
@@ -95,7 +95,7 @@ public class PillarSkill implements Skill {
                 // that does not go through normal input — and the first thing an
                 // anticheat flags. The remaining offset is well inside the block.
                 if (dx * dx + dz * dz < ALIGN_TOLERANCE) {
-                    client.player.setVelocity(0, client.player.getVelocity().y, 0);
+                    client.player.setVelocity(0, client.player.getDeltaMovement().y, 0);
 
                     // Moving to next step
                     if (builtHeight >= targetHeight) {
@@ -104,7 +104,7 @@ public class PillarSkill implements Skill {
                         state = State.CHECK_OVERHEAD;
                     }
                 } else {
-                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getVelocity().y,
+                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getDeltaMovement().y,
                             dz * ALIGN_PULL);
                 }
                 break;
@@ -117,10 +117,10 @@ public class PillarSkill implements Skill {
                     stop(client);
                     return;
                 }
-                client.player.setPitch(90); // Look Down
+                client.player.setXRot(90); // Look Down
 
-                BlockPos headPos = client.player.getBlockPos().up(2);
-                BlockState headState = client.world.getBlockState(headPos);
+                BlockPos headPos = client.player.blockPosition().above(2);
+                BlockState headState = client.level.getBlockState(headPos);
 
                 if (!headState.isAir()) {
                     LOGGER.info("Obstacle overhead at " + headPos + ". Clearing...");
@@ -147,7 +147,7 @@ public class PillarSkill implements Skill {
                         mineSkill = null;
                         state = State.ALIGN; // Re-align just in case
                         waitTicks = 2;
-                        client.player.setPitch(90);
+                        client.player.setXRot(90);
                     }
                 }
                 break;
@@ -156,30 +156,30 @@ public class PillarSkill implements Skill {
                 // Continuous Jump & Place Strategy
 
                 // 1. Jump
-                client.options.jumpKey.setPressed(true);
+                client.options.keyJump.setDown(true);
 
                 // 2. Look Down
-                client.player.setPitch(90);
+                client.player.setXRot(90);
 
                 // 3. Spam Place
-                if (client.crosshairTarget != null && client.crosshairTarget.getType() == HitResult.Type.BLOCK) {
-                    BlockHitResult hit = (BlockHitResult) client.crosshairTarget;
+                if (client.hitResult != null && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                    BlockHitResult hit = (BlockHitResult) client.hitResult;
                     // Ensure we are hitting the TOP of the block below
-                    if (hit.getSide() == Direction.UP) {
-                        client.interactionManager.interactBlock(client.player, Hand.MAIN_HAND, hit);
-                        client.player.swingHand(Hand.MAIN_HAND);
+                    if (hit.getDirection() == Direction.UP) {
+                        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+                        client.player.swing(InteractionHand.MAIN_HAND);
                     }
                 }
 
                 // 4. Check Success
                 // If current Y int > expected, we moved up!
-                int currentY = client.player.getBlockPos().getY();
+                int currentY = client.player.blockPosition().getY();
                 int expectedY = startYInt + builtHeight; // Current base level
 
                 if (currentY > expectedY) {
                     // We moved up one block!
                     builtHeight++;
-                    client.options.jumpKey.setPressed(false);
+                    client.options.keyJump.setDown(false);
                     state = State.ALIGN; // Stabilize on new block
                     // waitTicks = 5; // Let physics settle
                 }
@@ -187,7 +187,7 @@ public class PillarSkill implements Skill {
         }
     }
 
-    private boolean selectBlock(MinecraftClient client) {
+    private boolean selectBlock(Minecraft client) {
         if (client.player == null)
             return false;
 
@@ -195,11 +195,11 @@ public class PillarSkill implements Skill {
         if (blockName != null && !blockName.isEmpty()) {
             String query = blockName.toLowerCase().replace(" ", "_");
             for (int i = 0; i < 9; i++) {
-                ItemStack stack = client.player.getInventory().getStack(i);
+                ItemStack stack = client.player.getInventory().getItem(i);
                 if (isValidBuildingBlock(stack)) {
-                    String id = Registries.ITEM.getId(stack.getItem()).toString().toLowerCase();
+                    String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
                     if (id.contains(query)) {
-                        client.player.getInventory().selectedSlot = i;
+                        client.player.getInventory().getSelectedSlot() = i;
                         return true;
                     }
                 }
@@ -208,9 +208,9 @@ public class PillarSkill implements Skill {
 
         // Fallback: First valid building block
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getStack(i);
+            ItemStack stack = client.player.getInventory().getItem(i);
             if (isValidBuildingBlock(stack)) {
-                client.player.getInventory().selectedSlot = i;
+                client.player.getInventory().getSelectedSlot() = i;
                 return true;
             }
         }
@@ -221,7 +221,7 @@ public class PillarSkill implements Skill {
         if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem)) {
             return false;
         }
-        String id = Registries.ITEM.getId(stack.getItem()).toString().toLowerCase();
+        String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
 
         // Blacklist
         if (id.contains("crafting_table") ||
@@ -254,11 +254,11 @@ public class PillarSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         if (state == State.CLEARING && mineSkill != null) {
             mineSkill.stop(client);
         }
-        client.options.jumpKey.setPressed(false);
+        client.options.keyJump.setDown(false);
         finished();
     }
 

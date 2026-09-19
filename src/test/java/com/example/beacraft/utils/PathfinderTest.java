@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -85,7 +85,7 @@ class PathfinderTest {
 
         assertSame(PathResult.Status.PARTIAL, result.status());
         assertFalse(result.nodes().isEmpty(), "a partial path should still be worth walking");
-        assertTrue(last(result).getSquaredDistance(at(20, 1, 0)) < at(0, 1, 0).getSquaredDistance(at(20, 1, 0)),
+        assertTrue(last(result).distSqr(at(20, 1, 0)) < at(0, 1, 0).distSqr(at(20, 1, 0)),
                 "a partial path should end closer to the goal than it started");
     }
 
@@ -151,7 +151,7 @@ class PathfinderTest {
         PathResult result = Pathfinder.findPath(at(0, 1, 0), at(8, 1, 0), world, PathOptions.walkOnly());
 
         assertSame(PathResult.Status.COMPLETE, result.status());
-        assertTrue(result.nodes().stream().noneMatch(node -> world.isHazard(node.pos.down())),
+        assertTrue(result.nodes().stream().noneMatch(node -> world.isHazard(node.pos.below())),
                 "the path stands on lava");
     }
 

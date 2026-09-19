@@ -44,7 +44,7 @@ public class SimpleWebSocketServer extends WebSocketServer {
         // Execute on Main Thread to avoid concurrency issues with Minecraft Logic
         // This is critical for ActionManager state consistency (currentActionName,
         // etc.)
-        net.minecraft.client.MinecraftClient.getInstance().execute(() -> {
+        net.minecraft.client.Minecraft.getInstance().execute(() -> {
             ActionManager.handleCommand(message);
         });
     }

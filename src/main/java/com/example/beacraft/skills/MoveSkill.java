@@ -1,5 +1,6 @@
 package com.example.beacraft.skills;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.PathNode;
 import com.example.beacraft.utils.PathOptions;
@@ -7,11 +8,11 @@ import com.example.beacraft.utils.PathResult;
 import com.example.beacraft.utils.Pathfinder;
 import com.example.beacraft.utils.RotationUtils;
 import com.google.gson.JsonObject;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,7 +33,7 @@ public class MoveSkill implements Skill {
     private int pathIndex = 0;
 
     private Skill currentSubSkill;
-    private Vec3d lastPos;
+    private Vec3 lastPos;
     private int stuckTicks = 0;
 
     private boolean allowPillaring = true;
@@ -51,7 +52,7 @@ public class MoveSkill implements Skill {
     private String result = "SUCCESS";
 
     @Override
-    public void start(JsonObject params, MinecraftClient client) {
+    public void start(JsonObject params, Minecraft client) {
         this.result = "SUCCESS"; // Reset
         this.partialPath = false;
         this.replans = 0;
@@ -87,25 +88,25 @@ public class MoveSkill implements Skill {
         }
     }
 
-    private boolean hasBuildingBlocks(MinecraftClient client) {
+    private boolean hasBuildingBlocks(Minecraft client) {
         if (client.player == null)
             return false;
-        for (int i = 0; i < client.player.getInventory().main.size(); i++) {
-            net.minecraft.item.ItemStack stack = client.player.getInventory().main.get(i);
+        for (int i = 0; i < client.player.getInventory().getContainerSize(); i++) {
+            net.minecraft.world.item.ItemStack stack = client.player.getInventory().getItem(i);
             if (isValidBuildingBlock(stack))
                 return true;
         }
         return false;
     }
 
-    private boolean isValidBuildingBlock(net.minecraft.item.ItemStack stack) {
-        if (stack.isEmpty() || !(stack.getItem() instanceof net.minecraft.item.BlockItem)) {
+    private boolean isValidBuildingBlock(net.minecraft.world.item.ItemStack stack) {
+        if (stack.isEmpty() || !(stack.getItem() instanceof net.minecraft.world.item.BlockItem)) {
             return false;
         }
 
-        net.minecraft.item.BlockItem blockItem = (net.minecraft.item.BlockItem) stack.getItem();
-        net.minecraft.block.Block block = blockItem.getBlock();
-        String id = net.minecraft.registry.Registries.ITEM.getId(stack.getItem()).toString().toLowerCase();
+        net.minecraft.world.item.BlockItem blockItem = (net.minecraft.world.item.BlockItem) stack.getItem();
+        net.minecraft.world.level.block.Block block = blockItem.getBlock();
+        String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
 
         // 1. Exclude valuable, functional, or decorative blocks (The Blacklist)
         if (id.contains("crafting_table") || id.contains("furnace") || id.contains("chest") ||
@@ -126,14 +127,14 @@ public class MoveSkill implements Skill {
 
         // 2. Exclude Gravity Blocks (Sand, Gravel, Concrete Powder) - Unsafe for
         // bridging
-        if (block instanceof net.minecraft.block.FallingBlock) {
+        if (block instanceof net.minecraft.world.level.block.FallingBlock) {
             return false;
         }
 
         // 3. Check for Solidity/Full Cube status
         // We use the default state.
         // Note: We don't have a world position here, so we check generic properties.
-        net.minecraft.block.BlockState state = block.getDefaultState();
+        net.minecraft.world.level.block.state.BlockState state = block.getDefaultState();
 
         // isOpaque is a decent proxy for "Full Block" in many versions, or check
         // isSolid()
@@ -141,7 +142,7 @@ public class MoveSkill implements Skill {
         // We can try to rely on the fact that non-solid blocks usually fail
         // isOpaqueFullCube or similar.
         // However, a simple heuristic:
-        if (!state.isOpaque()) { // If it's transparent (glass, leaves, etc), avoid it to be safe?
+        if (!state.canOcclude()) { // If it's transparent (glass, leaves, etc), avoid it to be safe?
             // Leaves are opaque in Fast graphics, transparent in Fancy.
             // Actually, we want to allow Dirt, Stone, Wood.
             // Dirt is opaque. Stone is opaque.
@@ -151,11 +152,11 @@ public class MoveSkill implements Skill {
             // or just check for collision.
 
             // If a block has no collision, we definitely can't use it.
-            // But checking collision requires World context usually.
+            // But checking collision requires Level context usually.
 
             // Let's assume the Blacklist + FallingBlock check is 95% enough.
             // But seeds? Wheat seeds place WheatBlock. WheatBlock is NOT opaque.
-            // So !state.isOpaque() filters crops nicely.
+            // So !state.canOcclude() filters crops nicely.
             return false;
         }
 
@@ -163,7 +164,7 @@ public class MoveSkill implements Skill {
     }
 
     @Override
-    public void tick(MinecraftClient client) {
+    public void tick(Minecraft client) {
         if (state == State.FINISHED)
             return;
         if (client.player == null)
@@ -173,7 +174,7 @@ public class MoveSkill implements Skill {
             case CALCULATING:
                 PathOptions options = new PathOptions(true, allowPillaring, allowBridging,
                         PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
-                PathResult plan = Pathfinder.findPath(client.player.getBlockPos(), targetPos,
+                PathResult plan = Pathfinder.findPath(client.player.blockPosition(), targetPos,
                         new MinecraftWorldOracle(client), options);
                 this.lastStatus = plan.status();
                 LOGGER.info("Path to " + targetPos + ": " + plan.status() + ", " + plan.nodes().size()
@@ -189,7 +190,7 @@ public class MoveSkill implements Skill {
                 this.currentPath = plan.nodes();
                 this.pathIndex = 0;
                 this.state = State.FOLLOWING;
-                this.lastPos = client.player.getPos();
+                this.lastPos = client.player.position();
                 this.stuckTicks = 0;
                 break;
 
@@ -223,9 +224,9 @@ public class MoveSkill implements Skill {
      * The path ran out. Either we are there, or it was only ever a partial path
      * and the world looks different from here — worth one more look.
      */
-    private void reachedEndOfPath(MinecraftClient client) {
+    private void reachedEndOfPath(Minecraft client) {
         stopSubSkill(client);
-        double distance = Math.sqrt(client.player.getBlockPos().getSquaredDistance(targetPos));
+        double distance = Math.sqrt(client.player.blockPosition().distSqr(targetPos));
 
         if (distance <= ARRIVAL_TOLERANCE) {
             this.result = "SUCCESS";
@@ -248,9 +249,9 @@ public class MoveSkill implements Skill {
         finished();
     }
 
-    private boolean isStuck(MinecraftClient client) {
-        Vec3d current = client.player.getPos();
-        if (lastPos != null && current.squaredDistanceTo(lastPos) < 0.0001) {
+    private boolean isStuck(Minecraft client) {
+        Vec3 current = client.player.position();
+        if (lastPos != null && current.distanceToSqr(lastPos) < 0.0001) {
             stuckTicks++;
         } else {
             stuckTicks = 0;
@@ -265,8 +266,8 @@ public class MoveSkill implements Skill {
         return false;
     }
 
-    private void executeNode(PathNode node, MinecraftClient client) {
-        BlockPos currentPos = client.player.getBlockPos();
+    private void executeNode(PathNode node, Minecraft client) {
+        BlockPos currentPos = client.player.blockPosition();
 
         if (currentPos.getX() == node.pos.getX() &&
                 currentPos.getY() == node.pos.getY() &&
@@ -374,9 +375,9 @@ public class MoveSkill implements Skill {
                         return;
                     }
                     // Check Head
-                    if (isSolid(node.pos.up(), client)) {
-                        LOGGER.info("Mining head block: " + node.pos.up());
-                        startMine(node.pos.up(), client);
+                    if (isSolid(node.pos.above(), client)) {
+                        LOGGER.info("Mining head block: " + node.pos.above());
+                        startMine(node.pos.above(), client);
                         return;
                     }
                     // If both clear, WALK to it!
@@ -402,7 +403,7 @@ public class MoveSkill implements Skill {
         }
     }
 
-    private void startMine(BlockPos pos, MinecraftClient client) {
+    private void startMine(BlockPos pos, Minecraft client) {
         currentSubSkill = new MineSkill();
         JsonObject p = new JsonObject();
         p.addProperty("x", pos.getX());
@@ -411,14 +412,14 @@ public class MoveSkill implements Skill {
         currentSubSkill.start(p, client);
     }
 
-    private boolean isSolid(BlockPos pos, MinecraftClient client) {
-        BlockState s = client.world.getBlockState(pos);
-        return !s.getCollisionShape(client.world, pos).isEmpty();
+    private boolean isSolid(BlockPos pos, Minecraft client) {
+        BlockState s = client.level.getBlockState(pos);
+        return !s.getCollisionShape(client.level, pos).isEmpty();
     }
 
-    private void simpleMoveTo(BlockPos target, MinecraftClient client) {
-        Vec3d targetVec = new Vec3d(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
-        Vec3d playerPos = client.player.getPos();
+    private void simpleMoveTo(BlockPos target, Minecraft client) {
+        Vec3 targetVec = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+        Vec3 playerPos = client.player.position();
 
         // Calculate Yaw
         double distX = targetVec.x - playerPos.x;
@@ -426,10 +427,10 @@ public class MoveSkill implements Skill {
         float targetYaw = (float) (Math.toDegrees(Math.atan2(distZ, distX)) - 90);
 
         // Smooth rotation for more natural movement
-        float currentYaw = client.player.getYaw();
+        float currentYaw = client.player.getYRot();
         // Slower smooth for natural feel (was 20.0f, now 12.0f)
         float newYaw = RotationUtils.smoothAngle(currentYaw, targetYaw, 12.0f);
-        client.player.setYaw(newYaw);
+        client.player.setYRot(newYaw);
 
         // Calculate Pitch - Look parallel to the ground (eye level) for walking
         // targetVec.y is floor level. We want to look at eye level relative to that
@@ -457,39 +458,39 @@ public class MoveSkill implements Skill {
 
         targetPitch += noisePitch;
 
-        float currentPitch = client.player.getPitch();
+        float currentPitch = client.player.getXRot();
         float newPitch = RotationUtils.smoothAngle(currentPitch, targetPitch, 12.0f);
-        client.player.setPitch(newPitch);
+        client.player.setXRot(newPitch);
 
-        float diff = Math.abs(net.minecraft.util.math.MathHelper.wrapDegrees(targetYaw - currentYaw));
+        float diff = Math.abs(net.minecraft.util.Mth.wrapDegrees(targetYaw - currentYaw));
 
         // Fix: Reduce tolerance to 45 degrees. 90 degrees caused spiraling/orbiting.
         if (diff < 45.0f) {
-            client.options.forwardKey.setPressed(true);
+            client.options.keyUp.setDown(true);
 
             // Sprint if path is straight and distance is decent (> 5 blocks)
             // This prevents "jittery" sprinting for short corrections
             if (distHorizontal > 5.0) {
-                client.options.sprintKey.setPressed(true);
+                client.options.keySprint.setDown(true);
             } else {
-                client.options.sprintKey.setPressed(false);
+                client.options.keySprint.setDown(false);
             }
         } else {
             // We are turning around, stop walking to pivot faster/safely
-            client.options.forwardKey.setPressed(false);
-            client.options.sprintKey.setPressed(false);
+            client.options.keyUp.setDown(false);
+            client.options.keySprint.setDown(false);
         }
 
-        if (client.player.horizontalCollision && client.player.isOnGround()) {
-            client.options.jumpKey.setPressed(true);
+        if (client.player.horizontalCollision && client.player.onGround()) {
+            client.options.keyJump.setDown(true);
         } else {
-            client.options.jumpKey.setPressed(false);
+            client.options.keyJump.setDown(false);
         }
 
         // SWIMMING LOGIC
         // If in water, we need to SWIM.
-        if (client.player.isTouchingWater()) {
-            client.options.sprintKey.setPressed(true); // Sprint to swim fast
+        if (client.player.isInWater()) {
+            client.options.keySprint.setDown(true); // Sprint to swim fast
 
             // If target is above us or at same level, hold jump to Surface/Swim Up
             // Blocks are usually at integer coords.
@@ -498,20 +499,20 @@ public class MoveSkill implements Skill {
             // If we are at Y=62 and target is Y=63 (surface), jump.
             // If we are at Y=62 and target is Y=60 (deep), don't jump.
             if (targetVec.y >= client.player.getY() - 0.5) {
-                client.options.jumpKey.setPressed(true);
+                client.options.keyJump.setDown(true);
             } else {
-                client.options.jumpKey.setPressed(false); // Dive
+                client.options.keyJump.setDown(false); // Dive
             }
         }
     }
 
-    private void stopSubSkill(MinecraftClient client) {
+    private void stopSubSkill(Minecraft client) {
         if (currentSubSkill != null) {
             currentSubSkill.stop(client);
             currentSubSkill = null;
         }
-        client.options.forwardKey.setPressed(false);
-        client.options.jumpKey.setPressed(false);
+        client.options.keyUp.setDown(false);
+        client.options.keyJump.setDown(false);
     }
 
     private void finished() {
@@ -520,7 +521,7 @@ public class MoveSkill implements Skill {
     }
 
     @Override
-    public void stop(MinecraftClient client) {
+    public void stop(Minecraft client) {
         stopSubSkill(client);
         finished();
     }

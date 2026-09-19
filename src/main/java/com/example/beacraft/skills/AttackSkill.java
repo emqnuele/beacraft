@@ -8,10 +8,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.equipment.Equippable;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.item.SwordItem;
-import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.inventory.ContainerInput;
@@ -91,7 +96,7 @@ public class AttackSkill implements Skill {
                 double closestDist = Double.MAX_VALUE;
                 Entity closest = null;
 
-                for (Entity e : client.level.getEntities()) {
+                for (Entity e : client.level.entitiesForRendering()) {
                     // Check if entity type matches
                     String typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
                     if (typeId.equals(finalSearchId) && e.isAlive() && e != client.player) {
@@ -449,22 +454,22 @@ public class AttackSkill implements Skill {
 
         switch (setupStep) {
             case 0: // Helmet (Slot 5)
-                equipBestArmor(client, net.minecraft.item.ArmorItem.Type.HELMET, 5, syncId);
+                equipBestArmor(client, EquipmentSlot.HEAD, 5, syncId);
                 setupStep++;
                 setupTimer = 3;
                 break;
             case 1: // Chestplate (Slot 6)
-                equipBestArmor(client, net.minecraft.item.ArmorItem.Type.CHESTPLATE, 6, syncId);
+                equipBestArmor(client, EquipmentSlot.CHEST, 6, syncId);
                 setupStep++;
                 setupTimer = 3;
                 break;
             case 2: // Leggings (Slot 7)
-                equipBestArmor(client, net.minecraft.item.ArmorItem.Type.LEGGINGS, 7, syncId);
+                equipBestArmor(client, EquipmentSlot.LEGS, 7, syncId);
                 setupStep++;
                 setupTimer = 3;
                 break;
             case 3: // Boots (Slot 8)
-                equipBestArmor(client, net.minecraft.item.ArmorItem.Type.BOOTS, 8, syncId);
+                equipBestArmor(client, EquipmentSlot.FEET, 8, syncId);
                 setupStep++;
                 setupTimer = 3;
                 break;
@@ -541,21 +546,43 @@ public class AttackSkill implements Skill {
         }
     }
 
+    /**
+     * How good this is to hit things with, read off the item's own attributes
+     * rather than its class: swords stopped being a class of their own.
+     */
     private float getWeaponScore(ItemStack stack) {
-        if (stack.isEmpty())
+        if (stack.isEmpty()) {
             return -1.0f;
-        float damage = 0;
-        // Prefer Sword heavily (+100 bias)
-        if (stack.getItem() instanceof SwordItem) {
-            damage = ((SwordItem) stack.getItem()).getMaterial().getAttackDamage() + 3 + 100;
-        } else if (stack.getItem() instanceof AxeItem) {
-            damage = ((AxeItem) stack.getItem()).getMaterial().getAttackDamage() + 6;
+        }
+        float damage = sumAttribute(stack, Attributes.ATTACK_DAMAGE, EquipmentSlotGroup.MAINHAND);
+        if (stack.is(ItemTags.SWORDS)) {
+            damage += 100; // a sword is still the thing you want in your hand
+        } else if (stack.is(ItemTags.AXES)) {
+            damage += 6;
         }
         return damage;
     }
 
-    private void equipBestArmor(Minecraft client, net.minecraft.item.ArmorItem.Type type, int armorSlotId,
-            int syncId) {
+    private static float sumAttribute(ItemStack stack, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> wanted,
+            EquipmentSlotGroup group) {
+        ItemAttributeModifiers modifiers = stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS,
+                ItemAttributeModifiers.EMPTY);
+        float[] total = {0.0f};
+        modifiers.forEach(group, (attribute, modifier) -> {
+            if (attribute.equals(wanted)) {
+                total[0] += (float) modifier.amount();
+            }
+        });
+        return total[0];
+    }
+
+    /** Which armour slot this piece belongs in, or null if it is not armour. */
+    private static EquipmentSlot armourSlotOf(ItemStack stack) {
+        Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
+        return equippable == null ? null : equippable.slot();
+    }
+
+    private void equipBestArmor(Minecraft client, EquipmentSlot slot, int armorSlotId, int syncId) {
         // 1. Check current item value
         ItemStack current = client.player.inventoryMenu.getSlot(armorSlotId).getItem();
         int currentScore = getArmorScore(current);
@@ -567,14 +594,11 @@ public class AttackSkill implements Skill {
         // Scan Main Inv (9-35) + Hotbar (36-44)
         for (int i = 9; i <= 44; i++) {
             ItemStack stack = client.player.inventoryMenu.getSlot(i).getItem();
-            if (stack.getItem() instanceof net.minecraft.item.ArmorItem) {
-                net.minecraft.item.ArmorItem armor = (net.minecraft.item.ArmorItem) stack.getItem();
-                if (armor.getType() == type) {
-                    int score = getArmorScore(stack);
-                    if (score > bestScore) {
-                        bestScore = score;
-                        bestSlot = i;
-                    }
+            if (armourSlotOf(stack) == slot) {
+                int score = getArmorScore(stack);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestSlot = i;
                 }
             }
         }
@@ -592,10 +616,11 @@ public class AttackSkill implements Skill {
     }
 
     private int getArmorScore(ItemStack stack) {
-        if (stack.isEmpty() || !(stack.getItem() instanceof net.minecraft.item.ArmorItem))
+        EquipmentSlot slot = armourSlotOf(stack);
+        if (stack.isEmpty() || slot == null) {
             return 0;
-        net.minecraft.item.ArmorItem armor = (net.minecraft.item.ArmorItem) stack.getItem();
-        return armor.getProtection();
+        }
+        return Math.round(sumAttribute(stack, Attributes.ARMOR, EquipmentSlotGroup.bySlot(slot)));
     }
 
     // --- Helpers ---
@@ -623,7 +648,7 @@ public class AttackSkill implements Skill {
                 double closestDist = Double.MAX_VALUE;
                 Entity closest = null;
 
-                for (Entity e : client.level.getEntities()) {
+                for (Entity e : client.level.entitiesForRendering()) {
                     String typeId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
                     if (typeId.equals(finalSearchId) && e.isAlive() && e != client.player) {
                         double d = client.player.distanceTo(e);
@@ -687,13 +712,7 @@ public class AttackSkill implements Skill {
 
         for (int i = 0; i < 9; i++) {
             ItemStack stack = player.getInventory().getItem(i);
-            // Prefer Sword heavily (+100 bias)
-            float damage = 0;
-            if (stack.getItem() instanceof SwordItem) {
-                damage = ((SwordItem) stack.getItem()).getMaterial().getAttackDamage() + 3 + 100;
-            } else if (stack.getItem() instanceof AxeItem) {
-                damage = ((AxeItem) stack.getItem()).getMaterial().getAttackDamage() + 6;
-            }
+            float damage = Math.max(0.0f, getWeaponScore(stack));
 
             if (damage > maxDamage) {
                 maxDamage = damage;

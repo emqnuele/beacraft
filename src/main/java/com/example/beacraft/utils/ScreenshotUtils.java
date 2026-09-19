@@ -1,87 +1,71 @@
 package com.example.beacraft.utils;
 
 import com.example.beacraft.SimpleWebSocketServer;
-import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.client.Minecraft;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Base64;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ScreenshotUtils {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-screenshot");
 
+    private static final int TARGET_WIDTH = 640;
+
     public static void captureAndBroadcast(Minecraft client, SimpleWebSocketServer server) {
-        if (client.getMainRenderTarget() == null)
+        RenderTarget target = client.gameRenderer.mainRenderTarget();
+        if (target == null) {
             return;
-
-        // Execute on Render Thread to be safe with OpenGL context
-        client.execute(() -> {
-            RenderSystem.recordRenderCall(() -> {
-                try {
-                    String base64 = captureBase64(client, 640); // Target width 640
-                    if (base64 != null) {
-                        String json = String.format("{\"type\": \"screenshot\", \"data\": \"%s\"}", base64);
-                        if (server != null) {
-                            server.broadcast(json);
-                        }
-                    }
-                } catch (Exception e) {
-                    LOGGER.error("Failed to capture screenshot", e);
-                }
-            });
-        });
-    }
-
-    private static String captureBase64(Minecraft client, int targetWidth) throws IOException {
-        RenderTarget framebuffer = client.getMainRenderTarget();
-        int width = client.getWindow().getWidth();
-        int height = client.getWindow().getHeight();
-
-        // 1. Read RenderTarget
-        NativeImage img = new NativeImage(width, height, false);
-        RenderSystem.bindTexture(framebuffer.getColorAttachment());
-        img.loadFromTextureImage(0, false);
-        img.mirrorVertically();
-
-        // 2. Resize
-        int targetHeight = (int) ((double) height * ((double) targetWidth / (double) width));
-        NativeImage resized = new NativeImage(targetWidth, targetHeight, false);
-
-        // Simple Nearest Neighbor scaling
-        for (int y = 0; y < targetHeight; y++) {
-            for (int x = 0; x < targetWidth; x++) {
-                int srcX = (int) ((double) x / targetWidth * width);
-                int srcY = (int) ((double) y / targetHeight * height);
-                // Clamp just in case
-                if (srcX >= width)
-                    srcX = width - 1;
-                if (srcY >= height)
-                    srcY = height - 1;
-
-                resized.setColor(x, y, img.getColor(srcX, srcY));
-            }
         }
 
-        img.close(); // Free original
+        // the game reads the framebuffer back for us and hands over a finished image,
+        // which is why there is no texture binding or vertical flip here any more
+        client.execute(() -> Screenshot.takeScreenshot(target, image -> {
+            try (NativeImage captured = image) {
+                String base64 = encodeScaled(captured, TARGET_WIDTH);
+                if (base64 != null && server != null) {
+                    server.broadcast(String.format("{\"type\": \"screenshot\", \"data\": \"%s\"}", base64));
+                }
+            } catch (Exception e) {
+                LOGGER.error("Failed to capture screenshot", e);
+            }
+        }));
+    }
 
-        // 3. Encode via Temp File (Robustness)
-        File tempFile = File.createTempFile("beacraft_shot", ".png");
-        resized.writeToFile(tempFile);
-        resized.close(); // Free resized
+    private static String encodeScaled(NativeImage source, int targetWidth) throws IOException {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        if (width <= 0 || height <= 0) {
+            return null;
+        }
 
-        // 4. Read and Base64
-        byte[] bytes = Files.readAllBytes(tempFile.toPath());
-        String base64 = Base64.getEncoder().encodeToString(bytes);
+        int targetHeight = Math.max(1, (int) (height * ((double) targetWidth / width)));
+        NativeImage resized = new NativeImage(targetWidth, targetHeight, false);
+        try {
+            for (int y = 0; y < targetHeight; y++) {
+                int sourceY = Math.min(height - 1, (int) ((double) y / targetHeight * height));
+                for (int x = 0; x < targetWidth; x++) {
+                    int sourceX = Math.min(width - 1, (int) ((double) x / targetWidth * width));
+                    resized.setPixel(x, y, source.getPixel(sourceX, sourceY));
+                }
+            }
 
-        // Cleanup
-        tempFile.delete();
-
-        return base64;
+            File temp = File.createTempFile("beacraft_shot", ".png");
+            try {
+                resized.writeToFile(temp);
+                return Base64.getEncoder().encodeToString(Files.readAllBytes(temp.toPath()));
+            } finally {
+                if (!temp.delete()) {
+                    temp.deleteOnExit();
+                }
+            }
+        } finally {
+            resized.close();
+        }
     }
 }

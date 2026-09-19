@@ -52,6 +52,11 @@ setup:
 compile: setup
 	@$(GRADLEW) classes
 
+## test: esegue i test unitari (pathfinding)
+.PHONY: test
+test: setup
+	@$(GRADLEW) test
+
 ## build: build completa + jar remappato della mod
 .PHONY: build
 build: setup

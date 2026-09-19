@@ -36,6 +36,19 @@ USER_AGENT = "emqnuele/projectbea/publish (github.com/emqnuele/projectBEA)"
 
 # --- what we are publishing -------------------------------------------------
 
+def load_dotenv() -> None:
+    """Read .env into the environment. It holds MODRINTH_TOKEN and is gitignored."""
+    path = ROOT / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
 def gradle_properties() -> dict:
     props = {}
     for line in (ROOT / "gradle.properties").read_text().splitlines():
@@ -202,6 +215,7 @@ def main() -> None:
                         help="narrow older Modrinth versions to their real game version")
     args = parser.parse_args()
 
+    load_dotenv()
     props = gradle_properties()
     version = props["mod_version"]
     game_version = props["minecraft_version"]

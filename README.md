@@ -26,6 +26,7 @@ Run `make help` to see every available command.
 |------------------|---------------------------------------------------------|
 | `make setup`     | Provision the portable JDK 21 (skipped if present)      |
 | `make compile`   | Compile classes only                                    |
+| `make test`      | Run the unit tests (pathfinding)                        |
 | `make build`     | Full build + remapped publishable jar                   |
 | `make jar`       | Print the path of the publishable jar                   |
 | `make run`       | Launch the Fabric client with the mod loaded            |
@@ -44,6 +45,9 @@ The output mod jar is in `build/libs/` (the one **without** the `-sources` or
 - `skills/` — discrete actions the agent can invoke (mine, move, craft, attack…).
 - `*Manager` — passive/background systems (auto-eat, self-preservation, anti-stuck…).
 - `utils/` — pathfinding, rotation math, inventory tracking, screenshots.
+
+The pathfinder talks to a `WorldOracle` rather than to `MinecraftClient`, so the
+search is covered by unit tests that run without launching the game: `make test`.
 
 ## Runtime behavior
 

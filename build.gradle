@@ -11,6 +11,7 @@ base {
 }
 
 repositories {
+	mavenCentral()
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
 	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
@@ -30,6 +31,19 @@ dependencies {
 	// WebSocket Library
 	implementation "org.java-websocket:Java-WebSocket:1.5.4"
     include "org.java-websocket:Java-WebSocket:1.5.4"
+
+	testImplementation platform("org.junit:junit-bom:5.11.3")
+	testImplementation "org.junit.jupiter:junit-jupiter"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+// the pathfinding core is deliberately free of MinecraftClient so it runs here
+tasks.named('test', Test) {
+	useJUnitPlatform()
+	testLogging {
+		events "passed", "skipped", "failed"
+		exceptionFormat "full"
+	}
 }
 
 processResources {

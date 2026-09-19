@@ -26,6 +26,11 @@ bin/
 !.vscode/settings.json
 !.vscode/extensions.json
 
+# secrets (modrinth PAT lives here)
+.env
+.env.*
+!.env.example
+
 # os
 .DS_Store
 Thumbs.db

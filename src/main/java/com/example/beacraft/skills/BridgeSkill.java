@@ -189,7 +189,7 @@ public class BridgeSkill implements Skill {
                     }
                 }
 
-                int distWalked = (int) Math.sqrt(client.player.distanceToSqr(startPos.getCenter()));
+                int distWalked = (int) Math.sqrt(client.player.distanceToSqr(Vec3.atCenterOf(startPos)));
                 if (distWalked > placedCount) {
                     placedCount = distWalked;
                     LOGGER.info("Bridge progress: " + placedCount);
@@ -205,7 +205,7 @@ public class BridgeSkill implements Skill {
         for (int i = 0; i < 9; i++) {
             ItemStack stack = client.player.getInventory().getItem(i);
             if (isValidBuildingBlock(stack)) {
-                client.player.getInventory().getSelectedSlot() = i;
+                client.player.getInventory().setSelectedSlot(i);
                 return true;
             }
         }

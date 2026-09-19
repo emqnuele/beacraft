@@ -105,7 +105,7 @@ public class SelfPreservationManager {
             json.addProperty("source", "mob");
             JsonObject by = new JsonObject();
             by.addProperty("name", attacker.getName().getString());
-            by.addProperty("type", attacker.getType().getName().getString());
+            by.addProperty("type", attacker.getType().getDescription().getString());
             by.addProperty("distance", Math.round(attacker.distanceTo(client.player) * 10.0) / 10.0);
             json.add("by", by);
         } else {
@@ -129,8 +129,8 @@ public class SelfPreservationManager {
         // 2. Guilt by Proximity (Heuristic)
         // If engine failed, assume the closest Hostile Mob or Player is the culprit.
         // We only check a small radius (6 blocks).
-        AABB searchBox = client.player.getBoundingBox().expand(6.0, 4.0, 6.0);
-        List<Entity> nearby = client.level.getOtherEntities(client.player, searchBox);
+        AABB searchBox = client.player.getBoundingBox().inflate(6.0, 4.0, 6.0);
+        List<Entity> nearby = client.level.getEntities(client.player, searchBox);
 
         Entity bestCandidate = null;
         double closestDist = 999.0;
@@ -239,7 +239,7 @@ public class SelfPreservationManager {
 
         JsonObject event = new JsonObject();
         event.addProperty("type", "self_preservation_triggered");
-        event.addProperty("attacker", target.getType().getName().getString());
+        event.addProperty("attacker", target.getType().getDescription().getString());
         event.addProperty("attacker_id", target.getId());
         event.addProperty("damage_taken", associatedDamage);
 

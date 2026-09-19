@@ -40,8 +40,8 @@ public class ScreenshotUtils {
 
     private static String captureBase64(Minecraft client, int targetWidth) throws IOException {
         RenderTarget framebuffer = client.getMainRenderTarget();
-        int width = client.getWindow().getFramebufferWidth();
-        int height = client.getWindow().getFramebufferHeight();
+        int width = client.getWindow().getWidth();
+        int height = client.getWindow().getHeight();
 
         // 1. Read RenderTarget
         NativeImage img = new NativeImage(width, height, false);

@@ -87,7 +87,7 @@ public class DeathManager {
     private static void snapshot(Minecraft client) {
         // 1. Position
         lastDeathPos = client.player.position();
-        String dimKey = client.level.dimension().getValue().toString();
+        String dimKey = client.level.dimension().identifier().toString();
         lastDimension = dimKey;
 
         // 2. Killer
@@ -115,7 +115,7 @@ public class DeathManager {
         for (int i = 0; i < client.player.getInventory().getContainerSize(); i++) {
             ItemStack stack = client.player.getInventory().getItem(i);
             if (!stack.isEmpty()) {
-                lastLostItems.add(stack.getItem().getName().getString() + " x" + stack.getCount());
+                lastLostItems.add(stack.getHoverName().getString() + " x" + stack.getCount());
             }
         }
     }

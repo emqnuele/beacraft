@@ -134,7 +134,7 @@ public class MoveSkill implements Skill {
         // 3. Check for Solidity/Full Cube status
         // We use the default state.
         // Note: We don't have a world position here, so we check generic properties.
-        net.minecraft.world.level.block.state.BlockState state = block.getDefaultState();
+        net.minecraft.world.level.block.state.BlockState state = block.defaultBlockState();
 
         // isOpaque is a decent proxy for "Full Block" in many versions, or check
         // isSolid()

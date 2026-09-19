@@ -186,14 +186,14 @@ public class MineSkill implements Skill {
                 float bestSpeed = 1.0f;
                 for (int i = 0; i < 9; i++) {
                     ItemStack stack = client.player.getInventory().getItem(i);
-                    float speed = stack.getMiningSpeedMultiplier(state);
+                    float speed = stack.getDestroySpeed(state);
                     if (speed > bestSpeed) {
                         bestSpeed = speed;
                         bestSlot = i;
                     }
                 }
                 if (bestSlot != -1) {
-                    client.player.getInventory().getSelectedSlot() = bestSlot;
+                    client.player.getInventory().setSelectedSlot(bestSlot);
                 }
             }
         });
@@ -409,7 +409,7 @@ public class MineSkill implements Skill {
                 // It's safer to pick a spot supported by something.
 
                 if (hasGround) {
-                    double d = p.distSqr(pPos.x, pPos.y, pPos.z);
+                    double d = p.distToCenterSqr(pPos.x, pPos.y, pPos.z);
                     if (d < minDst) {
                         minDst = d;
                         best = p;
@@ -424,7 +424,7 @@ public class MineSkill implements Skill {
         if (best == null) {
             for (BlockPos p : neighbors) {
                 if (isPassable(p, client) && isPassable(p.above(), client)) {
-                    double d = p.distSqr(pPos.x, pPos.y, pPos.z);
+                    double d = p.distToCenterSqr(pPos.x, pPos.y, pPos.z);
                     if (d < minDst) {
                         minDst = d;
                         best = p;

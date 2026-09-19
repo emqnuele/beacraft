@@ -78,10 +78,10 @@ public class MineDownSkill implements Skill {
                 // that does not go through normal input — and the first thing an
                 // anticheat flags. The remaining offset is well inside the block.
                 if (dx * dx + dz * dz < ALIGN_TOLERANCE) {
-                    client.player.setVelocity(0, client.player.getDeltaMovement().y, 0);
+                    client.player.setDeltaMovement(0, client.player.getDeltaMovement().y, 0);
                     state = State.PREPARE;
                 } else {
-                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getDeltaMovement().y,
+                    client.player.setDeltaMovement(dx * ALIGN_PULL, client.player.getDeltaMovement().y,
                             dz * ALIGN_PULL);
                 }
                 break;

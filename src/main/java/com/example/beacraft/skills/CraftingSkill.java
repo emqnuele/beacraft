@@ -201,7 +201,7 @@ public class CraftingSkill implements Skill {
                 // Only open inventory if we aren't already in a screen (like the table we just
                 // opened)
                 if (client.screen == null) {
-                    client.setScreen(new InventoryScreen(client.player));
+                    client.setScreenAndShow(new InventoryScreen(client.player));
                     ticksWait = 10;
                 }
                 state = State.MOVE_ITEMS;

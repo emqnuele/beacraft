@@ -93,7 +93,7 @@ public class PlaceSkill implements Skill {
             ItemStack stack = client.player.getInventory().getItem(i);
             String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
             if (id.contains(query)) {
-                client.player.getInventory().getSelectedSlot() = i;
+                client.player.getInventory().setSelectedSlot(i);
                 LOGGER.info("Selected item " + id + " in slot " + i);
                 return true;
             }
@@ -105,7 +105,7 @@ public class PlaceSkill implements Skill {
         for (int i = 0; i < 9; i++) {
             ItemStack stack = client.player.getInventory().getItem(i);
             if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) {
-                client.player.getInventory().getSelectedSlot() = i;
+                client.player.getInventory().setSelectedSlot(i);
                 LOGGER.info("Selected first block found in slot " + i);
                 return true;
             }

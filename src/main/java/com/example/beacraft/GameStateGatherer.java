@@ -59,7 +59,7 @@ public class GameStateGatherer {
 
         playerJson.addProperty("is_alive", p.isAlive());
         // Simple heuristic for moving: velocity is not zero (approx)
-        playerJson.addProperty("is_moving", p.getDeltaMovement().lengthSquared() > 0.001);
+        playerJson.addProperty("is_moving", p.getDeltaMovement().lengthSqr() > 0.001);
 
         json.add("player", playerJson);
 
@@ -127,7 +127,7 @@ public class GameStateGatherer {
         JsonArray entitiesJson = new JsonArray();
         Vec3 pPos = p.position();
         // 20 block radius for entities
-        List<Entity> entities = client.level.getOtherEntities(p,
+        List<Entity> entities = client.level.getEntities(p,
                 new AABB(pPos.subtract(20, 20, 20), pPos.add(20, 20, 20)));
         for (Entity e : entities) {
             JsonObject ent = new JsonObject();
@@ -340,7 +340,7 @@ public class GameStateGatherer {
             obj.addProperty("item", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
             obj.addProperty("count", stack.getCount());
             if (stack.isDamageableItem()) {
-                obj.addProperty("durability", stack.getMaxDamage() - stack.getDamage());
+                obj.addProperty("durability", stack.getMaxDamage() - stack.getDamageValue());
             }
         }
         return obj;

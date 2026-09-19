@@ -53,7 +53,7 @@ public class GravityDefyerManager {
                 break;
 
             case WAITING_FOR_LANDING:
-                if (client.player.onGround() || client.player.isInFluid()) {
+                if (client.player.onGround() || client.player.isInWater()) {
                     LOGGER.info("GravityDefyer: Landed! Waiting to recover water...");
                     recoveryTimer = 5; // Wait a bit to ensure server registered the placed water and landing
                     currentState = State.RECOVERY;
@@ -113,7 +113,7 @@ public class GravityDefyerManager {
 
         // Swap slot
         if (client.player.getInventory().getSelectedSlot() != waterSlot) {
-            client.player.getInventory().getSelectedSlot() = waterSlot;
+            client.player.getInventory().setSelectedSlot(waterSlot);
             client.getConnection().send(new ServerboundSetCarriedItemPacket(waterSlot));
         }
 
@@ -143,7 +143,7 @@ public class GravityDefyerManager {
         // Let's restore original slot for seamlessness?
         // User didn't explicitly ask, but it's polite.
         if (originalSlot != -1 && originalSlot != client.player.getInventory().getSelectedSlot()) {
-            client.player.getInventory().getSelectedSlot() = originalSlot;
+            client.player.getInventory().setSelectedSlot(originalSlot);
             client.getConnection().send(new ServerboundSetCarriedItemPacket(originalSlot));
         }
 

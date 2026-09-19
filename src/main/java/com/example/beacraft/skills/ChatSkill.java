@@ -16,7 +16,7 @@ public class ChatSkill implements Skill {
             String msg = params.get("message").getAsString();
             if (client.player != null) {
                 LOGGER.info("Sending chat message: " + msg);
-                client.player.connection.sendChatMessage(msg);
+                client.player.connection.sendChat(msg);
             }
         } else {
             LOGGER.warn("Chat action missing 'message' parameter");

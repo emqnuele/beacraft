@@ -106,7 +106,7 @@ public class AttackSkill implements Skill {
                 if (closest != null) {
                     targetEntity = closest;
                     LOGGER.info(
-                            "Found nearest entity for '" + targetName + "': " + closest.getType().getName().getString()
+                            "Found nearest entity for '" + targetName + "': " + closest.getType().getDescription().getString()
                                     + " (ID: " + closest.getId() + ") at dist " + closestDist);
                 } else {
                     LOGGER.warn("No entity found matching type: " + targetName);
@@ -178,7 +178,7 @@ public class AttackSkill implements Skill {
             // Just say "unknown" or "Entity" for now if we don't have recent damage source.
             // We can assume it might be the target if we are fighting.
             if (targetEntity != null) {
-                details.addProperty("killer", targetEntity.getType().getName().getString());
+                details.addProperty("killer", targetEntity.getType().getDescription().getString());
             } else {
                 details.addProperty("killer", "unknown");
             }
@@ -232,7 +232,7 @@ public class AttackSkill implements Skill {
         if (client.player.isUsingItem()) {
             // Check if what we are using is actually food/healing
             ItemStack using = client.player.getActiveItem();
-            if (using.getItem().getComponents().toString().contains("food") || using.getItem() == Items.GOLDEN_APPLE
+            if (using.getItem().components().toString().contains("food") || using.getItem() == Items.GOLDEN_APPLE
                     || using.getItem() == Items.ENCHANTED_GOLDEN_APPLE) {
                 // Optimization: If health is full and saturation good, maybe stop?
                 // But user wants emergency heal. Let's finish eating.
@@ -260,7 +260,7 @@ public class AttackSkill implements Skill {
             int foodSlot = findBestHealingItem(client.player);
             if (foodSlot != -1) {
                 // Select and Start Eating
-                client.player.getInventory().getSelectedSlot() = foodSlot;
+                client.player.getInventory().setSelectedSlot(foodSlot);
 
                 // Stop movement to focus on eating (and avoid cancelling by sprint)
                 client.options.keyUp.setDown(false);
@@ -288,7 +288,7 @@ public class AttackSkill implements Skill {
 
         int bestWeaponSlot = findBestWeapon(client.player);
         if (bestWeaponSlot != -1 && client.player.getInventory().getSelectedSlot() != bestWeaponSlot) {
-            client.player.getInventory().getSelectedSlot() = bestWeaponSlot;
+            client.player.getInventory().setSelectedSlot(bestWeaponSlot);
         }
 
         // Off InteractionHand: Shield logic
@@ -395,7 +395,7 @@ public class AttackSkill implements Skill {
 
         // FASE C: Logic of Attack
         // Attack only if cooldown is full
-        if (client.player.getAttackCooldownProgress(0.0f) >= 1.0f) {
+        if (client.player.getAttackStrengthScale(0.0f) >= 1.0f) {
             // Release shield momentarily to attack (Block-Hit)
             if (shielding) {
                 client.options.keyUse.setDown(false);
@@ -417,7 +417,7 @@ public class AttackSkill implements Skill {
             }
 
             // DIRECT ATTACK via InteractionManager (More reliable than key pres)
-            client.gameMode.attackEntity(client.player, targetEntity);
+            client.gameMode.attack(client.player, targetEntity);
             client.player.swing(InteractionHand.MAIN_HAND);
 
             // Decrement crit counter if we just hit (approximated by attempt)
@@ -660,7 +660,7 @@ public class AttackSkill implements Skill {
                 score = 900;
             else if (item == Items.GOLDEN_CARROT)
                 score = 800;
-            else if (item.getComponents().toString().contains("food")) {
+            else if (item.components().toString().contains("food")) {
                 // Meat logic: cooked beef/pork/mutton/chicken
                 if (id.contains("cooked") && (id.contains("beef") || id.contains("pork") || id.contains("mutton"))) {
                     score = 500;
@@ -719,11 +719,11 @@ public class AttackSkill implements Skill {
     }
 
     private boolean isLookingAt(Entity observer, Entity target) {
-        Vec3 vec3d = observer.getRotationVec(1.0F).normalize();
+        Vec3 vec3d = observer.getViewVector(1.0F).normalize();
         Vec3 vec3d2 = new Vec3(target.getX() - observer.getX(), target.getEyeY() - observer.getEyeY(),
                 target.getZ() - observer.getZ());
         vec3d2 = vec3d2.normalize();
-        double e = vec3d.dotProduct(vec3d2);
+        double e = vec3d.dot(vec3d2);
         return e > 0.5; // Threshold for "looking at"
     }
 
@@ -767,7 +767,7 @@ public class AttackSkill implements Skill {
         JsonObject json = new JsonObject();
         json.addProperty("target_id", targetId);
         if (targetEntity != null) {
-            json.addProperty("target_name", targetEntity.getType().getName().getString());
+            json.addProperty("target_name", targetEntity.getType().getDescription().getString());
             json.addProperty("target_alive", targetEntity.isAlive());
         }
         json.addProperty("message", "Attack routine finished");

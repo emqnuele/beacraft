@@ -95,7 +95,7 @@ public class PillarSkill implements Skill {
                 // that does not go through normal input — and the first thing an
                 // anticheat flags. The remaining offset is well inside the block.
                 if (dx * dx + dz * dz < ALIGN_TOLERANCE) {
-                    client.player.setVelocity(0, client.player.getDeltaMovement().y, 0);
+                    client.player.setDeltaMovement(0, client.player.getDeltaMovement().y, 0);
 
                     // Moving to next step
                     if (builtHeight >= targetHeight) {
@@ -104,7 +104,7 @@ public class PillarSkill implements Skill {
                         state = State.CHECK_OVERHEAD;
                     }
                 } else {
-                    client.player.setVelocity(dx * ALIGN_PULL, client.player.getDeltaMovement().y,
+                    client.player.setDeltaMovement(dx * ALIGN_PULL, client.player.getDeltaMovement().y,
                             dz * ALIGN_PULL);
                 }
                 break;
@@ -199,7 +199,7 @@ public class PillarSkill implements Skill {
                 if (isValidBuildingBlock(stack)) {
                     String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
                     if (id.contains(query)) {
-                        client.player.getInventory().getSelectedSlot() = i;
+                        client.player.getInventory().setSelectedSlot(i);
                         return true;
                     }
                 }
@@ -210,7 +210,7 @@ public class PillarSkill implements Skill {
         for (int i = 0; i < 9; i++) {
             ItemStack stack = client.player.getInventory().getItem(i);
             if (isValidBuildingBlock(stack)) {
-                client.player.getInventory().getSelectedSlot() = i;
+                client.player.getInventory().setSelectedSlot(i);
                 return true;
             }
         }

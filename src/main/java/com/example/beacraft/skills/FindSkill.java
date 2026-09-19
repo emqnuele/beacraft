@@ -3,6 +3,7 @@ package com.example.beacraft.skills;
 import com.example.beacraft.ActionManager;
 import com.example.beacraft.utils.SmartBlockMatcher;
 import com.google.gson.JsonObject;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -174,7 +175,7 @@ public class FindSkill implements Skill {
     private boolean checkArrival(Minecraft client) {
         if (targetBlockPos == null)
             return false;
-        double distSq = client.player.position().distanceToSqr(targetBlockPos.getCenter());
+        double distSq = client.player.position().distanceToSqr(Vec3.atCenterOf(targetBlockPos));
         return distSq < 36.0;
     }
 
@@ -218,12 +219,12 @@ public class FindSkill implements Skill {
             if (!matches.isEmpty()) {
                 // Sort by distance
                 matches.sort((b1, b2) -> Double.compare(
-                        b1.distSqr(client.player.position()), // Distance to PLAYER, not center
-                        b2.distSqr(client.player.position())));
+                        Vec3.atCenterOf(b1).distanceToSqr(client.player.position()), // Distance to PLAYER, not center
+                        Vec3.atCenterOf(b2).distanceToSqr(client.player.position())));
 
                 BlockPos bestPos = matches.get(0);
                 LOGGER.info("Found " + searchQuery + " at " + bestPos + " (dist: "
-                        + Math.sqrt(bestPos.distSqr(client.player.position())) + ")");
+                        + Math.sqrt(Vec3.atCenterOf(bestPos).distanceToSqr(client.player.position())) + ")");
 
                 startMovement(client, bestPos);
                 return;
@@ -299,7 +300,7 @@ public class FindSkill implements Skill {
 
     private boolean check(Minecraft client, BlockPos pos, List<BlockPos> hits) {
         // Optimization: Don't getBlockState if outside world height
-        if (pos.getY() < client.level.getBottomY() || pos.getY() > client.level.getMaxY())
+        if (pos.getY() < client.level.getMinY() || pos.getY() > client.level.getMaxY())
             return false;
 
         BlockState state = client.level.getBlockState(pos);

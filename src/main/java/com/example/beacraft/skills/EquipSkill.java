@@ -94,7 +94,7 @@ public class EquipSkill implements Skill {
                 if (foundSlot >= 36 && foundSlot <= 44) {
                     int hotbarSlot = foundSlot - 36;
                     LOGGER.info("Item in hotbar (" + hotbarSlot + "). Switching selection.");
-                    client.player.getInventory().getSelectedSlot() = hotbarSlot;
+                    client.player.getInventory().setSelectedSlot(hotbarSlot);
                     client.getConnection().send(new ServerboundSetCarriedItemPacket(hotbarSlot));
                     finished = true;
                 } else {

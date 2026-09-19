@@ -13,7 +13,7 @@ public class InventorySkill implements Skill {
             if (slot >= 0 && slot <= 8) {
                 client.execute(() -> {
                     if (client.player != null) {
-                        client.player.getInventory().getSelectedSlot() = slot;
+                        client.player.getInventory().setSelectedSlot(slot);
                     }
                 });
             } else {

@@ -61,7 +61,7 @@ public class EatSkill implements Skill {
                     if (bestFoodSlot >= 36 && bestFoodSlot <= 44) {
                         int hotbarSlot = bestFoodSlot - 36;
                         if (client.player.getInventory().getSelectedSlot() != hotbarSlot) {
-                            client.player.getInventory().getSelectedSlot() = hotbarSlot;
+                            client.player.getInventory().setSelectedSlot(hotbarSlot);
                             client.getConnection().send(new ServerboundSetCarriedItemPacket(hotbarSlot));
                         }
                     } else {

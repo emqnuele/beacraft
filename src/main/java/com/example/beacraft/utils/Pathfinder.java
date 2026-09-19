@@ -240,7 +240,7 @@ public final class Pathfinder {
 
     private static boolean nearHazard(BlockPos feet, WorldOracle world) {
         for (int[] dir : CARDINALS) {
-            BlockPos side = feet.add(dir[0], 0, dir[1]);
+            BlockPos side = feet.offset(dir[0], 0, dir[1]);
             if (world.isHazard(side) || world.isHazard(side.above())) {
                 return true;
             }

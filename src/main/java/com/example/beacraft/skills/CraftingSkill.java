@@ -6,10 +6,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.CraftingRecipe;
-import net.minecraft.world.item.crafting.RecipeHolder;
-import net.minecraft.world.item.crafting.RecipeManager;
-import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
+import net.minecraft.world.item.crafting.display.SlotDisplayContext;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.InteractionHand;
@@ -49,7 +50,7 @@ public class CraftingSkill implements Skill {
     private int initialCount = 0;
     private int finalCount = 0;
 
-    private RecipeHolder<CraftingRecipe> targetRecipe;
+    private RecipeDisplayEntry targetRecipe;
     private int ticksWait = 0;
 
     @Override
@@ -96,23 +97,23 @@ public class CraftingSkill implements Skill {
                         .getAvailableItems(client.player.getInventory());
 
                 // 1. Try Exact Match
-                Optional<RecipeHolder<CraftingRecipe>> recipeOpt = findRecipe(client, targetItemName, invSnap);
+                Optional<RecipeDisplayEntry> recipeOpt = findRecipe(client, targetItemName, invSnap);
 
                 // 2. If Exact Match not found OR not craftable, look for Variant
                 boolean exactCraftable = false;
                 if (recipeOpt.isPresent()) {
-                    exactCraftable = com.example.beacraft.RecipeCalculator.canCraft(recipeOpt.get().value(), invSnap);
+                    exactCraftable = craftable(recipeOpt.get(), invSnap);
                 }
 
                 if (!exactCraftable) {
                     LOGGER.info(
                             "Exact match for " + targetItemName + " not craftable or found. Searching for variants...");
 
-                    Optional<RecipeHolder<CraftingRecipe>> variantOpt = findVariantRecipe(client, targetItemName,
+                    Optional<RecipeDisplayEntry> variantOpt = findVariantRecipe(client, targetItemName,
                             invSnap);
                     if (variantOpt.isPresent()) {
-                        RecipeHolder<CraftingRecipe> varRecipe = variantOpt.get();
-                        ItemStack res = varRecipe.value().getResult(client.level.registryAccess());
+                        RecipeDisplayEntry varRecipe = variantOpt.get();
+                        ItemStack res = resultOf(client, varRecipe);
                         String newItemName = BuiltInRegistries.ITEM.getKey(res.getItem()).toString();
 
                         LOGGER.info("Found craftable variant! Switching target from " + targetItemName + " to "
@@ -146,13 +147,13 @@ public class CraftingSkill implements Skill {
                 // 3. If Table NOT nearby AND fits 2x2 -> OPEN_GUI (Inventory)
                 // 4. If Table NOT nearby AND needs 3x3 -> FAIL
 
-                if (client.screen instanceof CraftingScreen) {
+                if (client.player.containerMenu instanceof CraftingMenu) {
                     state = State.OPEN_GUI;
                     return;
                 }
 
                 BlockPos tablePos = findNearbyTable(client, 5);
-                boolean fits2x2 = targetRecipe.value().fits(2, 2);
+                boolean fits2x2 = requirementsOf(targetRecipe).size() <= 4;
 
                 if (tablePos != null) {
                     // Always use table if found
@@ -187,7 +188,7 @@ public class CraftingSkill implements Skill {
                 break;
 
             case WAIT_FOR_TABLE:
-                if (client.screen instanceof CraftingScreen) {
+                if (client.player.containerMenu instanceof CraftingMenu) {
                     LOGGER.info("Crafting Table opened successfully.");
                     state = State.OPEN_GUI;
                 } else {
@@ -200,7 +201,7 @@ public class CraftingSkill implements Skill {
             case OPEN_GUI:
                 // Only open inventory if we aren't already in a screen (like the table we just
                 // opened)
-                if (client.screen == null) {
+                if (client.player.containerMenu == client.player.inventoryMenu) {
                     client.setScreenAndShow(new InventoryScreen(client.player));
                     ticksWait = 10;
                 }
@@ -213,8 +214,7 @@ public class CraftingSkill implements Skill {
                     // Calculate how many we can craft right now
                     java.util.Map<String, Integer> invSnapBatch = com.example.beacraft.RecipeCalculator
                             .getAvailableItems(client.player.getInventory());
-                    int maxPossible = com.example.beacraft.RecipeCalculator.calculateMaxCraftable(targetRecipe.value(),
-                            invSnapBatch);
+                    int maxPossible = com.example.beacraft.RecipeCalculator.maxCraftable(requirementsOf(targetRecipe), invSnapBatch);
 
                     // Determine batch size:
                     // 1. Not more than we need (remainingCrafts)
@@ -228,9 +228,9 @@ public class CraftingSkill implements Skill {
 
                         // Click recipes 'batchSize' times to fill the grid
                         for (int i = 0; i < batchSize; i++) {
-                            client.gameMode.clickRecipe(
+                            client.gameMode.handlePlaceRecipe(
                                     client.player.containerMenu.containerId,
-                                    targetRecipe,
+                                    targetRecipe.id(),
                                     false);
                         }
 
@@ -322,7 +322,36 @@ public class CraftingSkill implements Skill {
         return null;
     }
 
-    private Optional<RecipeHolder<CraftingRecipe>> findVariantRecipe(Minecraft client, String originalItem,
+    // --- the recipe book, which is all the client has now --------------------
+
+    private static List<RecipeDisplayEntry> craftingEntries(Minecraft client) {
+        List<RecipeDisplayEntry> all = new java.util.ArrayList<>();
+        for (RecipeCollection collection : client.player.getRecipeBook().getCollections()) {
+            all.addAll(collection.getRecipes());
+        }
+        return all;
+    }
+
+    private static ItemStack resultOf(Minecraft client, RecipeDisplayEntry entry) {
+        for (ItemStack stack : entry.resultItems(SlotDisplayContext.fromLevel(client.level))) {
+            if (!stack.isEmpty()) {
+                return stack;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static List<Ingredient> requirementsOf(RecipeDisplayEntry entry) {
+        return entry.craftingRequirements().orElse(List.of());
+    }
+
+    private static boolean craftable(RecipeDisplayEntry entry, java.util.Map<String, Integer> inventory) {
+        List<Ingredient> requirements = requirementsOf(entry);
+        return !requirements.isEmpty()
+                && com.example.beacraft.RecipeCalculator.maxCraftable(requirements, inventory) > 0;
+    }
+
+    private Optional<RecipeDisplayEntry> findVariantRecipe(Minecraft client, String originalItem,
             java.util.Map<String, Integer> inv) {
         if (!originalItem.contains("_"))
             return Optional.empty();
@@ -330,11 +359,10 @@ public class CraftingSkill implements Skill {
         // simple suffix heuristic: "oak_planks" -> "_planks"
         String suffix = originalItem.substring(originalItem.indexOf("_")); // e.g. "_planks"
 
-        RecipeManager rm = client.level.getRecipeManager();
-        List<RecipeHolder<CraftingRecipe>> recipes = rm.listAllOfType(RecipeType.CRAFTING);
+        List<RecipeDisplayEntry> recipes = craftingEntries(client);
 
-        for (RecipeHolder<CraftingRecipe> entry : recipes) {
-            ItemStack output = entry.value().getResult(client.level.registryAccess());
+        for (RecipeDisplayEntry entry : recipes) {
+            ItemStack output = resultOf(client, entry);
             String outId = BuiltInRegistries.ITEM.getKey(output.getItem()).toString(); // e.g. "minecraft:birch_planks"
 
             // Check if it's a different item but has same suffix
@@ -343,7 +371,7 @@ public class CraftingSkill implements Skill {
 
             if (minimalId.endsWith(suffix) && !minimalId.equals(originalItem)) {
                 // Check if craftable
-                if (com.example.beacraft.RecipeCalculator.canCraft(entry.value(), inv)) {
+                if (craftable(entry, inv)) {
                     LOGGER.info("Variant candidate found: " + minimalId);
                     return Optional.of(entry);
                 }
@@ -352,15 +380,14 @@ public class CraftingSkill implements Skill {
         return Optional.empty();
     }
 
-    private Optional<RecipeHolder<CraftingRecipe>> findRecipe(Minecraft client, String itemId,
+    private Optional<RecipeDisplayEntry> findRecipe(Minecraft client, String itemId,
             java.util.Map<String, Integer> inv) {
-        RecipeManager rm = client.level.getRecipeManager();
-        List<RecipeHolder<CraftingRecipe>> recipes = rm.listAllOfType(RecipeType.CRAFTING);
-        List<RecipeHolder<CraftingRecipe>> candidates = new java.util.ArrayList<>();
+        List<RecipeDisplayEntry> recipes = craftingEntries(client);
+        List<RecipeDisplayEntry> candidates = new java.util.ArrayList<>();
 
         // 1. Gather all candidates
-        for (RecipeHolder<CraftingRecipe> entry : recipes) {
-            ItemStack result = entry.value().getResult(client.level.registryAccess());
+        for (RecipeDisplayEntry entry : recipes) {
+            ItemStack result = resultOf(client, entry);
             String rId = BuiltInRegistries.ITEM.getKey(result.getItem()).toString();
             if (rId.equals(itemId) || rId.endsWith(":" + itemId)) {
                 candidates.add(entry);
@@ -372,13 +399,13 @@ public class CraftingSkill implements Skill {
         }
 
         // 2. Select Best Match (Unlocked > Can Craft > Any)
-        Optional<RecipeHolder<CraftingRecipe>> best = Optional.empty();
+        Optional<RecipeDisplayEntry> best = Optional.empty();
 
-        for (RecipeHolder<CraftingRecipe> entry : candidates) {
-            boolean canCraft = com.example.beacraft.RecipeCalculator.canCraft(entry.value(), inv);
+        for (RecipeDisplayEntry entry : candidates) {
+            boolean canCraft = craftable(entry, inv);
 
             if (canCraft) {
-                boolean unlocked = client.player.getRecipeBook().contains(entry);
+                boolean unlocked = true; // everything in the book is already unlocked
                 if (unlocked) {
                     return Optional.of(entry); // Best possible: Unlocked & Craftable
                 }

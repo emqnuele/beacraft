@@ -1,99 +1,71 @@
 package com.example.beacraft;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.RecipeHolder;
-import net.minecraft.world.item.crafting.RecipeManager;
-import net.minecraft.world.item.crafting.RecipeType;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.item.crafting.CraftingRecipe;
-import net.minecraft.resources.Identifier;
-
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.context.ContextMap;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
+import net.minecraft.world.item.crafting.display.SlotDisplayContext;
 
+/**
+ * What the player could make right now.
+ *
+ * <p>The client no longer holds the recipe set — since the recipe book was
+ * rebuilt around displays, it holds what the server told it about, which is
+ * exactly the recipes this player has unlocked. That is the right set to answer
+ * from anyway: it never claims something the server would refuse.
+ */
 public class RecipeCalculator {
+
+    /** Crafting more than a stack's worth in one answer is not useful. */
+    private static final int MAX_BATCHES = 64;
 
     public static List<CraftableResult> getCraftableItems(Minecraft client, int gridWidth, int gridHeight) {
         List<CraftableResult> results = new ArrayList<>();
         LocalPlayer player = client.player;
-        if (player == null || client.level == null)
+        if (player == null || client.level == null) {
             return results;
-
-        RecipeManager recipeManager = client.level.getRecipeManager();
-        // Get all crafting recipes
-        List<RecipeHolder<CraftingRecipe>> recipes = recipeManager.listAllOfType(RecipeType.CRAFTING);
-
-        // Snapshot inventory
-        Inventory inv = player.getInventory();
-        Map<String, Integer> availableItems = new HashMap<>();
-
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            ItemStack stack = inv.getItem(i);
-            if (!stack.isEmpty()) {
-                String itemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-                availableItems.put(itemId, availableItems.getOrDefault(itemId, 0) + stack.getCount());
-            }
         }
 
-        for (RecipeHolder<CraftingRecipe> entry : recipes) {
-            CraftingRecipe recipe = entry.value();
+        Map<String, Integer> available = getAvailableItems(player.getInventory());
+        ContextMap context = SlotDisplayContext.fromLevel(client.level);
+        int slots = gridWidth * gridHeight;
 
-            // Check dimensions
-            // Some recipes don't strictly enforce width/height in the same way, but most
-            // shaped recipes do.
-            // Shapeless recipes fit anywhere as long as count <= grid size.
-            // Simplified check: if recipe requires > gridWidth or > gridHeight, skip.
-            // Note: Minecraft recipes can be confusing regarding dimensions.
-            // A 3x1 recipe needs a 3-wide grid.
+        for (RecipeCollection collection : player.getRecipeBook().getCollections()) {
+            for (RecipeDisplayEntry entry : collection.getRecipes()) {
+                List<Ingredient> requirements = entry.craftingRequirements().orElse(null);
+                if (requirements == null || requirements.isEmpty() || requirements.size() > slots) {
+                    continue;
+                }
 
-            // Getting width/height from recipe is sometimes tricky depending on
-            // implementation (Shaped vs Shapeless).
-            // But we can check if it fits.
-            // For now, let's trust the recipe's fit method if we could, but we are on
-            // client.
-            // Actually, `recipe.fits(gridWidth, gridHeight)` is the standard check.
-            if (!recipe.fits(gridWidth, gridHeight)) {
-                continue;
-            }
+                int batches = maxCraftable(requirements, available);
+                if (batches <= 0) {
+                    continue;
+                }
 
-            // Check ingredients
-            // This is a complex problem (Knapsack/Bin Packing-ish) if we want exact max
-            // craftable.
-            // But we requested "Simple Smart Filtering".
-            // We just need to know if we can craft AT LEAST ONE.
-
-            if (canCraft(recipe, availableItems)) {
-                // Calculate max craftable?
-                // For simplified version, just sending "Yes I can craft this" is enough for the
-                // LLM.
-                // But the doc says "max_craftable" would be nice.
-                // Let's at least capture the item name.
-
-                ItemStack result = recipe.getResult(client.level.registryAccess());
-                String resultId = BuiltInRegistries.ITEM.getKey(result.getItem()).toString();
-
-                int max = calculateMaxCraftable(recipe, availableItems);
-                if (max > 0) {
-                    results.add(new CraftableResult(resultId, max));
+                for (ItemStack result : entry.resultItems(context)) {
+                    if (!result.isEmpty()) {
+                        results.add(new CraftableResult(
+                                BuiltInRegistries.ITEM.getKey(result.getItem()).toString(), batches));
+                    }
                 }
             }
         }
 
-        // Remove duplicates (e.g. multiple recipes for same item), keeping max count
-        // Or just return list.
         return mergeResults(results);
     }
 
-    public static boolean canCraft(CraftingRecipe recipe, Map<String, Integer> availableItems) {
-        return calculateMaxCraftable(recipe, availableItems) > 0;
-    }
-
-    public static Map<String, Integer> getAvailableItems(net.minecraft.world.entity.player.Inventory inv) {
+    public static Map<String, Integer> getAvailableItems(Inventory inv) {
         Map<String, Integer> availableItems = new HashMap<>();
         for (int i = 0; i < inv.getContainerSize(); i++) {
             ItemStack stack = inv.getItem(i);
@@ -105,85 +77,49 @@ public class RecipeCalculator {
         return availableItems;
     }
 
-    // SIMPLIFIED APPROACH:
-    // Assume ingredients are distinct items for now or just check simple counts.
-    // A truly robust calculator is complex.
-    // Let's implement a "Greedy" check.
-
-    public static int calculateMaxCraftable(CraftingRecipe recipe, Map<String, Integer> availableItems) {
-
-        return checkRecipeLimit(recipe, availableItems);
-    }
-
-    private static int checkRecipeLimit(CraftingRecipe recipe, Map<String, Integer> totalAvailable) {
-        // This needs handle tags.
-        // Recipe structure: getIngredients() -> DefaultedList<Ingredient>
-        // Each ingredient has a list of matching item stacks.
-
-        // We need to find a combination of items in inventory that satisfies all
-        // ingredients.
-        // This is a constraint satisfaction problem.
-
-        // HEURISTIC:
-        // For each ingredient slot, find the item in inventory that matches and has
-        // highest count?
-        // No, we need to subtract.
-
-        // Let's assume we want to find MAX craftable.
-        // We can brute force "can I craft k?" via binary search or just linear check?
-        // Given usage, linear check 1..64 is fine.
-
-        int max = 0;
-        // Optimization: just check up to 64
-        // But wait, we need to decrement a copy of inventory.
-
-        Map<String, Integer> temp = new HashMap<>(totalAvailable);
-
-        // Limit to 64 batches for performance
-        for (int k = 0; k < 64; k++) {
-            if (canCraftSingle(recipe, temp)) {
-                max++;
-            } else {
-                break;
-            }
+    public static int maxCraftable(List<Ingredient> requirements, Map<String, Integer> availableItems) {
+        Map<String, Integer> remaining = new HashMap<>(availableItems);
+        int batches = 0;
+        while (batches < MAX_BATCHES && consumeOnce(requirements, remaining)) {
+            batches++;
         }
-        return max;
+        return batches;
     }
 
-    private static boolean canCraftSingle(CraftingRecipe recipe, Map<String, Integer> currentInv) {
-        // For each ingredient in the recipe
-        for (var ingredient : recipe.getIngredients()) {
-            if (ingredient.isEmpty())
+    /** Greedy: take the first matching item we hold for each ingredient. */
+    private static boolean consumeOnce(List<Ingredient> requirements, Map<String, Integer> remaining) {
+        Map<String, Integer> attempt = new HashMap<>(remaining);
+
+        for (Ingredient ingredient : requirements) {
+            if (ingredient.isEmpty()) {
                 continue;
-
-            // Check if we have ANY item that matches this ingredient
-            boolean found = false;
-
-            // Ingredient matches multiple items (e.g. oak_planks, birch_planks)
-            // We need to pick one that we have in 'currentInv'
-            for (var stack : ingredient.getMatchingStacks()) {
-                String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-                if (currentInv.containsKey(id) && currentInv.get(id) > 0) {
-                    // Use it
-                    currentInv.put(id, currentInv.get(id) - 1);
-                    found = true;
+            }
+            String taken = null;
+            for (Holder<Item> candidate : ingredient.items().toList()) {
+                String id = BuiltInRegistries.ITEM.getKey(candidate.value()).toString();
+                if (attempt.getOrDefault(id, 0) > 0) {
+                    taken = id;
                     break;
                 }
             }
-
-            if (!found)
+            if (taken == null) {
                 return false;
+            }
+            attempt.put(taken, attempt.get(taken) - 1);
         }
+
+        remaining.clear();
+        remaining.putAll(attempt);
         return true;
     }
 
     private static List<CraftableResult> mergeResults(List<CraftableResult> input) {
         Map<String, Integer> map = new HashMap<>();
-        for (var r : input) {
+        for (CraftableResult r : input) {
             map.put(r.itemId, Math.max(map.getOrDefault(r.itemId, 0), r.count));
         }
         List<CraftableResult> out = new ArrayList<>();
-        for (var entry : map.entrySet()) {
+        for (Map.Entry<String, Integer> entry : map.entrySet()) {
             out.add(new CraftableResult(entry.getKey(), entry.getValue()));
         }
         return out;

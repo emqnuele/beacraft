@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
 
 /**
@@ -247,24 +246,5 @@ public final class Pathfinder {
             }
         }
         return world.isHazard(feet.down());
-    }
-
-    // --- adapter for the in-game callers ------------------------------------
-
-    /**
-     * @deprecated call {@link #findPath(BlockPos, BlockPos, WorldOracle, PathOptions)}
-     *     and act on the {@link PathResult}; this drops the distinction between
-     *     "no way there" and "got as close as it could".
-     */
-    @Deprecated
-    public static List<PathNode> findPath(BlockPos start, BlockPos end, MinecraftClient client,
-            boolean allowPillaring, boolean allowBridging) {
-        if (client.world == null || client.player == null) {
-            return null;
-        }
-        PathOptions options = new PathOptions(true, allowPillaring, allowBridging,
-                PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
-        PathResult result = findPath(start, end, new MinecraftWorldOracle(client), options);
-        return result.isUsable() ? result.nodes() : null;
     }
 }

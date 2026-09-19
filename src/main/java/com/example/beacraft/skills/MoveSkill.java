@@ -1,6 +1,9 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.PathNode;
+import com.example.beacraft.utils.PathOptions;
+import com.example.beacraft.utils.PathResult;
 import com.example.beacraft.utils.Pathfinder;
 import com.example.beacraft.utils.RotationUtils;
 import com.google.gson.JsonObject;
@@ -35,11 +38,25 @@ public class MoveSkill implements Skill {
     private boolean allowPillaring = true;
     private boolean allowBridging = true;
 
+    /** Close enough: the target block itself is often occupied or unstandable. */
+    private static final double ARRIVAL_TOLERANCE = 1.5;
+    private static final int MAX_REPLANS = 3;
+    private static final int STUCK_TICKS = 40;
+
+    private boolean partialPath = false;
+    private int replans = 0;
+    private double closestApproach = Double.MAX_VALUE;
+    private PathResult.Status lastStatus = PathResult.Status.FAILED;
+
     private String result = "SUCCESS";
 
     @Override
     public void start(JsonObject params, MinecraftClient client) {
         this.result = "SUCCESS"; // Reset
+        this.partialPath = false;
+        this.replans = 0;
+        this.closestApproach = Double.MAX_VALUE;
+        this.lastStatus = PathResult.Status.FAILED;
         if (params.has("x") && params.has("y") && params.has("z")) {
             double x = params.get("x").getAsDouble();
             double y = params.get("y").getAsDouble();
@@ -154,31 +171,40 @@ public class MoveSkill implements Skill {
 
         switch (state) {
             case CALCULATING:
-                LOGGER.info("Calculating path to " + targetPos + " (Pillaring: " + allowPillaring + ", Bridging: "
-                        + allowBridging + ")");
-                List<PathNode> path = Pathfinder.findPath(client.player.getBlockPos(), targetPos, client,
-                        allowPillaring, allowBridging);
-                if (path != null && !path.isEmpty()) {
-                    LOGGER.info("Path found! Length: " + path.size());
-                    this.currentPath = path;
-                    this.pathIndex = 0;
-                    this.state = State.FOLLOWING;
-                    this.lastPos = client.player.getPos();
-                    this.stuckTicks = 0;
-                } else {
-                    LOGGER.warn("No path found.");
-                    this.result = "FAILURE";
-                    finished();
-                }
-                break;
+                PathOptions options = new PathOptions(true, allowPillaring, allowBridging,
+                        PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
+                PathResult plan = Pathfinder.findPath(client.player.getBlockPos(), targetPos,
+                        new MinecraftWorldOracle(client), options);
+                this.lastStatus = plan.status();
+                LOGGER.info("Path to " + targetPos + ": " + plan.status() + ", " + plan.nodes().size()
+                        + " steps, " + plan.nodesEvaluated() + " nodes considered");
 
-            case FOLLOWING:
-                if (pathIndex >= currentPath.size()) {
+                if (!plan.isUsable()) {
+                    this.result = "FAILURE";
                     finished();
                     return;
                 }
 
-                checkStuck(client);
+                this.partialPath = plan.status() == PathResult.Status.PARTIAL;
+                this.currentPath = plan.nodes();
+                this.pathIndex = 0;
+                this.state = State.FOLLOWING;
+                this.lastPos = client.player.getPos();
+                this.stuckTicks = 0;
+                break;
+
+            case FOLLOWING:
+                if (pathIndex >= currentPath.size()) {
+                    reachedEndOfPath(client);
+                    return;
+                }
+
+                if (isStuck(client)) {
+                    // drop whatever the old path had us doing, it is about to change
+                    stopSubSkill(client);
+                    state = State.CALCULATING;
+                    return;
+                }
 
                 PathNode targetNode = currentPath.get(pathIndex);
                 executeNode(targetNode, client);
@@ -193,7 +219,36 @@ public class MoveSkill implements Skill {
     // Implementing explicit fix by copying helper methods to ensure file
     // consistency.
 
-    private void checkStuck(MinecraftClient client) {
+    /**
+     * The path ran out. Either we are there, or it was only ever a partial path
+     * and the world looks different from here — worth one more look.
+     */
+    private void reachedEndOfPath(MinecraftClient client) {
+        stopSubSkill(client);
+        double distance = Math.sqrt(client.player.getBlockPos().getSquaredDistance(targetPos));
+
+        if (distance <= ARRIVAL_TOLERANCE) {
+            this.result = "SUCCESS";
+            finished();
+            return;
+        }
+
+        boolean closerThanBefore = distance < closestApproach - 1.0;
+        if (partialPath && replans < MAX_REPLANS && closerThanBefore) {
+            closestApproach = distance;
+            replans++;
+            LOGGER.info("Partial path ended " + String.format("%.1f", distance)
+                    + " blocks out, replanning (" + replans + "/" + MAX_REPLANS + ")");
+            state = State.CALCULATING;
+            return;
+        }
+
+        LOGGER.warn("Stopped " + String.format("%.1f", distance) + " blocks short of " + targetPos);
+        this.result = "FAILURE";
+        finished();
+    }
+
+    private boolean isStuck(MinecraftClient client) {
         Vec3d current = client.player.getPos();
         if (lastPos != null && current.squaredDistanceTo(lastPos) < 0.0001) {
             stuckTicks++;
@@ -202,11 +257,12 @@ public class MoveSkill implements Skill {
             lastPos = current;
         }
 
-        if (stuckTicks > 40) {
-            LOGGER.warn("Stuck! Waiting before recalculating...");
-            state = State.CALCULATING;
+        if (stuckTicks > STUCK_TICKS) {
+            LOGGER.warn("Stuck for " + STUCK_TICKS + " ticks, recalculating");
             stuckTicks = 0;
+            return true;
         }
+        return false;
     }
 
     private void executeNode(PathNode node, MinecraftClient client) {
@@ -483,8 +539,21 @@ public class MoveSkill implements Skill {
             json.addProperty("target_z", targetPos.getZ());
         }
         json.addProperty("path_length", (currentPath != null) ? currentPath.size() : 0);
-        json.addProperty("message", "Move action finished");
+        json.addProperty("path_status", lastStatus.name());
+        json.addProperty("replans", replans);
+        json.addProperty("message", describeOutcome());
         return json;
+    }
+
+    private String describeOutcome() {
+        if ("SUCCESS".equals(result)) {
+            return "Arrived at " + targetPos + ".";
+        }
+        return switch (lastStatus) {
+            case FAILED -> "No route at all towards " + targetPos + ": walled in, or every way there is lethal.";
+            case PARTIAL -> "Could not reach " + targetPos + "; got as close as the terrain allows.";
+            case COMPLETE -> "Had a route to " + targetPos + " but could not walk it to the end.";
+        };
     }
 
     @Override

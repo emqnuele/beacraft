@@ -3,6 +3,7 @@ package com.example.beacraft.skills;
 import net.minecraft.core.registries.BuiltInRegistries;
 import com.example.beacraft.utils.PathNode;
 import com.example.beacraft.utils.PathOptions;
+import com.example.beacraft.utils.LookController;
 import com.example.beacraft.utils.PathPlanner;
 import com.example.beacraft.utils.PathResult;
 import com.example.beacraft.utils.Planners;
@@ -45,6 +46,8 @@ public class MoveSkill implements Skill {
     private static final double ARRIVAL_TOLERANCE = 1.5;
     private static final int MAX_REPLANS = 3;
     private static final int STUCK_TICKS = 40;
+    /** Degrees per tick the head may turn. Matches the walk we drive ourselves. */
+    private static final float LOOK_SPEED = 12.0f;
 
     private boolean partialPath = false;
     private int replans = 0;
@@ -228,6 +231,7 @@ public class MoveSkill implements Skill {
 
             case HANDED_OVER:
                 if (planner.stillWalking()) {
+                    faceDirectionOfTravel(client);
                     return;
                 }
                 reachedEndOfPath(client);
@@ -270,6 +274,24 @@ public class MoveSkill implements Skill {
         LOGGER.warn("Stopped " + String.format("%.1f", distance) + " blocks short of " + targetPos);
         this.result = "FAILURE";
         finished();
+    }
+
+    /**
+     * Baritone moves with {@code freeLook} on and never turns the head, so
+     * without this Bea walks backwards down the path with her face pointing the
+     * wrong way. The body is Baritone's; the head stays ours.
+     */
+    private void faceDirectionOfTravel(Minecraft client) {
+        Vec3 motion = client.player.getDeltaMovement();
+        float steered = LookController.steerYaw(client.player.getYRot(), motion.x, motion.z, LOOK_SPEED);
+        if (steered == client.player.getYRot()) {
+            return; // not travelling: whoever is mining or placing owns the rotation
+        }
+        client.player.setYRot(steered);
+
+        long time = System.currentTimeMillis();
+        float breathing = (float) Math.sin(time / 1500.0) * 3.5f + (float) Math.cos(time / 400.0) * 2.0f;
+        client.player.setXRot(RotationUtils.smoothAngle(client.player.getXRot(), breathing, LOOK_SPEED));
     }
 
     private boolean isStuck(Minecraft client) {

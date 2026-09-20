@@ -4,8 +4,10 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import com.example.beacraft.utils.PathNode;
 import com.example.beacraft.utils.PathOptions;
 import com.example.beacraft.utils.LookController;
+import com.example.beacraft.utils.PathFollower;
 import com.example.beacraft.utils.PathPlanner;
 import com.example.beacraft.utils.PathResult;
+import com.example.beacraft.utils.ProgressWatch;
 import com.example.beacraft.utils.Planners;
 import com.example.beacraft.utils.RotationUtils;
 import com.google.gson.JsonObject;
@@ -36,8 +38,7 @@ public class MoveSkill implements Skill {
     private int pathIndex = 0;
 
     private Skill currentSubSkill;
-    private Vec3 lastPos;
-    private int stuckTicks = 0;
+    private final ProgressWatch progress = new ProgressWatch(STUCK_TICKS, MIN_PROGRESS);
 
     private boolean allowPillaring = true;
     private boolean allowBridging = true;
@@ -46,6 +47,8 @@ public class MoveSkill implements Skill {
     private static final double ARRIVAL_TOLERANCE = 1.5;
     private static final int MAX_REPLANS = 3;
     private static final int STUCK_TICKS = 40;
+    /** A tick has to gain this much ground before it counts as progress. */
+    private static final double MIN_PROGRESS = 0.25;
     /** Degrees per tick the head may turn. Matches the walk we drive ourselves. */
     private static final float LOOK_SPEED = 12.0f;
 
@@ -207,25 +210,27 @@ public class MoveSkill implements Skill {
                 this.currentPath = plan.nodes();
                 this.pathIndex = 0;
                 this.state = planner.walksByItself() ? State.HANDED_OVER : State.FOLLOWING;
-                this.lastPos = client.player.position();
-                this.stuckTicks = 0;
+                this.progress.reset();
                 break;
 
             case FOLLOWING:
+                stepForwardIfArrived(client);
                 if (pathIndex >= currentPath.size()) {
                     reachedEndOfPath(client);
                     return;
                 }
 
-                if (isStuck(client)) {
-                    // drop whatever the old path had us doing, it is about to change
+                PathNode targetNode = currentPath.get(pathIndex);
+                if (progress.tick(distanceTo(client, targetNode))) {
+                    LOGGER.warn("No ground gained towards " + targetNode.pos + " for "
+                            + STUCK_TICKS + " ticks, replanning");
                     stopSubSkill(client);
+                    progress.reset();
                     state = State.CALCULATING;
                     planRequested = false;
                     return;
                 }
 
-                PathNode targetNode = currentPath.get(pathIndex);
                 executeNode(targetNode, client);
                 break;
 
@@ -260,6 +265,7 @@ public class MoveSkill implements Skill {
             return;
         }
 
+        progress.reset();
         boolean closerThanBefore = distance < closestApproach - 1.0;
         if (partialPath && replans < MAX_REPLANS && closerThanBefore) {
             closestApproach = distance;
@@ -294,62 +300,48 @@ public class MoveSkill implements Skill {
         client.player.setXRot(RotationUtils.smoothAngle(client.player.getXRot(), breathing, LOOK_SPEED));
     }
 
-    private boolean isStuck(Minecraft client) {
-        Vec3 current = client.player.position();
-        if (lastPos != null && current.distanceToSqr(lastPos) < 0.0001) {
-            stuckTicks++;
-        } else {
-            stuckTicks = 0;
-            lastPos = current;
+    /**
+     * Tick off every step the body has actually got to, and keep the keys held
+     * down when the next step is more of the same.
+     */
+    private void stepForwardIfArrived(Minecraft client) {
+        int next = PathFollower.advance(currentPath, pathIndex, client.player.position());
+        if (next == pathIndex) {
+            return;
         }
 
-        if (stuckTicks > STUCK_TICKS) {
-            LOGGER.warn("Stuck for " + STUCK_TICKS + " ticks, recalculating");
-            stuckTicks = 0;
-            return true;
+        PathNode done = currentPath.get(Math.min(next, currentPath.size()) - 1);
+        pathIndex = next;
+        progress.reset();
+
+        boolean shouldStop = true;
+        if (pathIndex < currentPath.size()) {
+            PathNode nextNode = currentPath.get(pathIndex);
+            if (currentSubSkill instanceof BridgeSkill && nextNode.action == PathNode.ActionType.BRIDGE) {
+                shouldStop = false;
+            }
+            if (isPlainMovement(done.action) && isPlainMovement(nextNode.action)) {
+                shouldStop = false; // do not let go of the keys just to press them again
+            }
         }
-        return false;
+        if (shouldStop) {
+            stopSubSkill(client);
+        }
+    }
+
+    private static boolean isPlainMovement(PathNode.ActionType action) {
+        return action == PathNode.ActionType.WALK
+                || action == PathNode.ActionType.JUMP
+                || action == PathNode.ActionType.FALL;
+    }
+
+    private static double distanceTo(Minecraft client, PathNode node) {
+        return client.player.position().distanceTo(
+                new Vec3(node.pos.getX() + 0.5, node.pos.getY(), node.pos.getZ() + 0.5));
     }
 
     private void executeNode(PathNode node, Minecraft client) {
         BlockPos currentPos = client.player.blockPosition();
-
-        if (currentPos.getX() == node.pos.getX() &&
-                currentPos.getY() == node.pos.getY() &&
-                currentPos.getZ() == node.pos.getZ()) {
-
-            pathIndex++;
-
-            boolean shouldStop = true;
-
-            if (pathIndex < currentPath.size()) {
-                PathNode nextNode = currentPath.get(pathIndex);
-
-                // 1. Bridge Continuity
-                if (currentSubSkill instanceof BridgeSkill && nextNode.action == PathNode.ActionType.BRIDGE) {
-                    shouldStop = false;
-                }
-
-                // 2. Movement Continuity (Walk/Jump/Fall)
-                // If we are currently moving and the next action is also just moving, don't
-                // release keys.
-                boolean isCurrentMove = (node.action == PathNode.ActionType.WALK ||
-                        node.action == PathNode.ActionType.JUMP ||
-                        node.action == PathNode.ActionType.FALL);
-                boolean isNextMove = (nextNode.action == PathNode.ActionType.WALK ||
-                        nextNode.action == PathNode.ActionType.JUMP ||
-                        nextNode.action == PathNode.ActionType.FALL);
-
-                if (isCurrentMove && isNextMove) {
-                    shouldStop = false;
-                }
-            }
-
-            if (shouldStop) {
-                stopSubSkill(client);
-            }
-            return;
-        }
 
         switch (node.action) {
             case WALK:
@@ -462,6 +454,9 @@ public class MoveSkill implements Skill {
         return !s.getCollisionShape(client.level, pos).isEmpty();
     }
 
+    /** Below this the direction to the target is numerically meaningless. */
+    private static final double YAW_DEADZONE = 0.15;
+
     private void simpleMoveTo(BlockPos target, Minecraft client) {
         Vec3 targetVec = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
         Vec3 playerPos = client.player.position();
@@ -469,6 +464,16 @@ public class MoveSkill implements Skill {
         // Calculate Yaw
         double distX = targetVec.x - playerPos.x;
         double distZ = targetVec.z - playerPos.z;
+
+        // Standing on the spot the target is: the angle to it swings wildly from
+        // one tick to the next, which used to flip the walk key on and off and
+        // rock the body in place. Hold the heading and keep going.
+        if (distX * distX + distZ * distZ < YAW_DEADZONE * YAW_DEADZONE) {
+            client.options.keyUp.setDown(true);
+            client.options.keySprint.setDown(false);
+            return;
+        }
+
         float targetYaw = (float) (Math.toDegrees(Math.atan2(distZ, distX)) - 90);
 
         // Smooth rotation for more natural movement

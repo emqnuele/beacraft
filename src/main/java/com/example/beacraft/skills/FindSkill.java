@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.List;
@@ -122,12 +123,16 @@ public class FindSkill implements Skill {
                     moveSkill.tick(client);
                     if (moveSkill.isFinished()) {
                         // Check result
+                        // whether we arrived is a matter of distance, not of what the
+                        // mover thinks: the target is the block itself, and nobody can
+                        // stand inside a tree trunk, so the walk always ends "short"
                         String res = moveSkill.getResult();
-                        if ("SUCCESS".equals(res) && checkArrival(client)) {
+                        if (checkArrival(client)) {
                             startMining(client);
                         } else {
                             // MOVEMENT FAILED
-                            LOGGER.warn("Failed to reach target " + targetBlockPos + ". Ignored and Retrying search.");
+                            LOGGER.warn("Could not get within reach of " + targetBlockPos
+                                    + " (" + res + "), skipping it");
                             if (targetBlockPos != null) {
                                 unreachableBlocks.add(targetBlockPos);
                             }
@@ -217,9 +222,15 @@ public class FindSkill implements Skill {
 
             if (!matches.isEmpty()) {
                 // Sort by distance
+                // while finishing a vein, nearest means nearest to the rest of the
+                // vein: the log above your head is further from you than the foot
+                // of the next tree, and that is how Bea used to end up wandering
+                Vec3d reference = (isLocked && lastMinedPos != null)
+                        ? Vec3d.ofCenter(lastMinedPos)
+                        : client.player.getPos();
                 matches.sort((b1, b2) -> Double.compare(
-                        b1.getSquaredDistance(client.player.getPos()), // Distance to PLAYER, not center
-                        b2.getSquaredDistance(client.player.getPos())));
+                        Vec3d.ofCenter(b1).squaredDistanceTo(reference),
+                        Vec3d.ofCenter(b2).squaredDistanceTo(reference)));
 
                 BlockPos bestPos = matches.get(0);
                 LOGGER.info("Found " + searchQuery + " at " + bestPos + " (dist: "

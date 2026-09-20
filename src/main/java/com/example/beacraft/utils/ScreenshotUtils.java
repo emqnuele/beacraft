@@ -18,7 +18,8 @@ public class ScreenshotUtils {
     private static final int TARGET_WIDTH = 640;
 
     public static void captureAndBroadcast(Minecraft client, SimpleWebSocketServer server) {
-        RenderTarget target = client.gameRenderer.mainRenderTarget();
+        // in 26.2 this moved onto the game renderer; here it is still on the client
+        RenderTarget target = client.getMainRenderTarget();
         if (target == null) {
             return;
         }

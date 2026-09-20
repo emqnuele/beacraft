@@ -123,12 +123,16 @@ public class FindSkill implements Skill {
                     moveSkill.tick(client);
                     if (moveSkill.isFinished()) {
                         // Check result
+                        // whether we arrived is a matter of distance, not of what the
+                        // mover thinks: the target is the block itself, and nobody can
+                        // stand inside a tree trunk, so the walk always ends "short"
                         String res = moveSkill.getResult();
-                        if ("SUCCESS".equals(res) && checkArrival(client)) {
+                        if (checkArrival(client)) {
                             startMining(client);
                         } else {
                             // MOVEMENT FAILED
-                            LOGGER.warn("Failed to reach target " + targetBlockPos + ". Ignored and Retrying search.");
+                            LOGGER.warn("Could not get within reach of " + targetBlockPos
+                                    + " (" + res + "), skipping it");
                             if (targetBlockPos != null) {
                                 unreachableBlocks.add(targetBlockPos);
                             }
@@ -218,9 +222,15 @@ public class FindSkill implements Skill {
 
             if (!matches.isEmpty()) {
                 // Sort by distance
+                // while finishing a vein, nearest means nearest to the rest of the
+                // vein: the log above your head is further from you than the foot
+                // of the next tree, and that is how Bea used to end up wandering
+                Vec3 reference = (isLocked && lastMinedPos != null)
+                        ? Vec3.atCenterOf(lastMinedPos)
+                        : client.player.position();
                 matches.sort((b1, b2) -> Double.compare(
-                        Vec3.atCenterOf(b1).distanceToSqr(client.player.position()), // Distance to PLAYER, not center
-                        Vec3.atCenterOf(b2).distanceToSqr(client.player.position())));
+                        Vec3.atCenterOf(b1).distanceToSqr(reference),
+                        Vec3.atCenterOf(b2).distanceToSqr(reference)));
 
                 BlockPos bestPos = matches.get(0);
                 LOGGER.info("Found " + searchQuery + " at " + bestPos + " (dist: "

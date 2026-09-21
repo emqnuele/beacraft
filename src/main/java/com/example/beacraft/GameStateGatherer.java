@@ -7,6 +7,7 @@ import com.mojang.authlib.GameProfile;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -22,6 +23,10 @@ import java.util.TreeMap;
 
 public class GameStateGatherer {
     private static final Gson gson = new Gson();
+
+    private static final EquipmentSlot[] ARMOR_SLOTS = {
+            EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+    };
 
     public static String captureGamePacket(Minecraft client) {
         if (client.player == null || client.level == null)
@@ -86,6 +91,15 @@ public class GameStateGatherer {
             mainInv.add(slotObj);
         }
         inv.add("main", mainInv);
+
+        // What she is wearing. The bag stops at slot 35, so armour used to fall
+        // off the packet entirely the moment she put it on: she would equip a
+        // chestplate, look at her own state, not find it, and equip it again.
+        JsonArray armor = new JsonArray();
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            armor.add(itemStackToJson(p.getItemBySlot(slot)));
+        }
+        inv.add("armor", armor);
 
         // Crafting Context
         JsonObject craftingContext = new JsonObject();

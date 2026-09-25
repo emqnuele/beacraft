@@ -6,6 +6,7 @@ import baritone.api.Settings;
 import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.pathing.goals.GoalNear;
 import baritone.api.process.IBaritoneProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
@@ -104,6 +105,11 @@ public final class BaritonePlanner implements PathPlanner {
 
     @Override
     public void request(BlockPos from, BlockPos to, PathOptions options) {
+        request(from, to, 0.0, options);
+    }
+
+    @Override
+    public void request(BlockPos from, BlockPos to, double range, PathOptions options) {
         Settings settings = BaritoneAPI.getSettings();
         settings.allowBreak.value = options.allowMining();
         settings.allowPlace.value = options.allowBridging() || options.allowPillaring();
@@ -111,7 +117,8 @@ public final class BaritonePlanner implements PathPlanner {
         this.finished = null;
         this.calculationFailed = false;
         this.waited = 0;
-        this.goal = new GoalBlock(to);
+        // GoalNear keeps range * range, read from its bytecode
+        this.goal = range >= 1.0 ? new GoalNear(to, (int) Math.floor(range)) : new GoalBlock(to);
     }
 
     @Override

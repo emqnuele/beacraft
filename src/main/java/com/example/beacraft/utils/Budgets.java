@@ -28,6 +28,9 @@ public final class Budgets {
         m.put("smelt_item", 150);
         m.put("goto_player", 90);
         m.put("give_item", 90);
+        m.put("move_away", 60);
+        // a staircase dug by hand through stone is slow: about 7 s a block without a pickaxe
+        m.put("go_to_surface", 120);
         // following someone lasts until she is told to stop: that is the point of it
         m.put("follow_player", 0);
         SECONDS = Collections.unmodifiableMap(m);

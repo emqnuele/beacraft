@@ -18,7 +18,8 @@ public class PathNode {
         PLACE, // Simple place
         PILLAR,
         MINE_DOWN,
-        BRIDGE // Speed bridge
+        BRIDGE, // Speed bridge
+        OPEN // through a door or gate, opened first
     }
 
     public PathNode(BlockPos pos, ActionType action, PathNode parent, double gCost, double hCost) {

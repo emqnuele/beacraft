@@ -19,12 +19,16 @@ public class MoveAwaySkill implements Skill {
 
     private static final int[] TURNS = { 0, 45, -45, 90, -90, 135, -135, 180 };
     private static final int SEARCH_HEIGHT = 8;
+    // a wall one way is no reason to give up: the next directions round are tried too
+    private static final int MAX_TRIES = 3;
 
     private double distance = 20;
     private Vec3 from;
     private Vec3 start;
     private MoveSkill move;
     private BlockPos goal;
+    private final java.util.ArrayDeque<BlockPos> goals = new java.util.ArrayDeque<>();
+    private int tries;
     private String result = "SUCCESS";
     private String message = "";
     private boolean finished;
@@ -40,12 +44,18 @@ public class MoveAwaySkill implements Skill {
         from = params.has("from_x") && params.has("from_z")
                 ? new Vec3(params.get("from_x").getAsDouble(), start.y, params.get("from_z").getAsDouble())
                 : start;
-        goal = pickGoal(client);
-        if (goal == null) {
+        goals.addAll(pickGoals(client));
+        if (goals.isEmpty()) {
             finish("FAILURE_NO_ROUTE", "found nowhere to stand " + (int) distance + " blocks away");
             return;
         }
-        move = new MoveSkill();
+        walkToNext(client);
+    }
+
+    private void walkToNext(Minecraft client) {
+        tries++;
+        goal = goals.poll();
+        move = new MoveSkill().withoutNudge();
         JsonObject p = new JsonObject();
         p.addProperty("x", goal.getX());
         p.addProperty("y", goal.getY());
@@ -53,7 +63,9 @@ public class MoveAwaySkill implements Skill {
         move.start(p, client);
     }
 
-    private BlockPos pickGoal(Minecraft client) {
+    /** One standable spot per direction, straight away first, then turning. */
+    private java.util.List<BlockPos> pickGoals(Minecraft client) {
+        java.util.List<BlockPos> out = new java.util.ArrayList<>();
         WorldOracle world = new MinecraftWorldOracle(client);
         double dx = start.x - from.x;
         double dz = start.z - from.z;
@@ -62,13 +74,21 @@ public class MoveAwaySkill implements Skill {
             double angle = base + Math.toRadians(turn);
             int x = (int) Math.floor(from.x + Math.cos(angle) * distance);
             int z = (int) Math.floor(from.z + Math.sin(angle) * distance);
-            int y0 = client.player.blockPosition().getY();
-            for (int dy = 0; dy <= SEARCH_HEIGHT; dy++) {
-                for (int sign : new int[] { 1, -1 }) {
-                    BlockPos feet = new BlockPos(x, y0 + dy * sign, z);
-                    if (StandingSpots.standable(feet, world)) {
-                        return feet;
-                    }
+            BlockPos feet = standableIn(x, client.player.blockPosition().getY(), z, world);
+            if (feet != null && !out.contains(feet)) {
+                out.add(feet);
+            }
+        }
+        return out;
+    }
+
+    /** The standable height in this column nearest to hers, or null. */
+    private static BlockPos standableIn(int x, int y0, int z, WorldOracle world) {
+        for (int dy = 0; dy <= SEARCH_HEIGHT; dy++) {
+            for (int sign : new int[] { 1, -1 }) {
+                BlockPos feet = new BlockPos(x, y0 + dy * sign, z);
+                if (StandingSpots.standable(feet, world)) {
+                    return feet;
                 }
             }
         }
@@ -85,6 +105,10 @@ public class MoveAwaySkill implements Skill {
             return;
         }
         double got = Math.sqrt(client.player.position().distanceToSqr(from.x, client.player.getY(), from.z));
+        if (got < distance * 0.6 && tries < MAX_TRIES && !goals.isEmpty()) {
+            walkToNext(client);
+            return;
+        }
         if (got >= distance * 0.6) {
             finish("SUCCESS", "moved away to " + Fmt.pos(client.player.blockPosition()) + ", "
                     + Fmt.num(got) + " blocks from where she started");

@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Where the bridge listens, and the few behaviours an owner may change, from
@@ -35,7 +37,8 @@ public final class BeaCraftConfig {
 
     // what the skills read; the defaults until load() has run
     private static volatile BeaCraftConfig current = new BeaCraftConfig(DEFAULT_HOST, DEFAULT_PORT,
-            DEFAULT_BARITONE_MODE, DEFAULT_BARITONE_DEBUG_RENDER, DEFAULT_ALLOW_AIR_PLACE, DEFAULT_PICK_UP_PLACED_TABLE);
+            DEFAULT_BARITONE_MODE, DEFAULT_BARITONE_DEBUG_RENDER, DEFAULT_ALLOW_AIR_PLACE, DEFAULT_PICK_UP_PLACED_TABLE,
+            com.example.beacraft.utils.ProtectedBlocks.DEFAULTS);
 
     private final String host;
     private final int port;
@@ -43,15 +46,17 @@ public final class BeaCraftConfig {
     private final boolean baritoneDebugRender;
     private final boolean allowAirPlace;
     private final boolean pickUpPlacedTable;
+    private final List<String> protectedBlocks;
 
     private BeaCraftConfig(String host, int port, String baritoneMode, boolean baritoneDebugRender,
-            boolean allowAirPlace, boolean pickUpPlacedTable) {
+            boolean allowAirPlace, boolean pickUpPlacedTable, List<String> protectedBlocks) {
         this.host = host;
         this.port = port;
         this.baritoneMode = baritoneMode;
         this.baritoneDebugRender = baritoneDebugRender;
         this.allowAirPlace = allowAirPlace;
         this.pickUpPlacedTable = pickUpPlacedTable;
+        this.protectedBlocks = List.copyOf(protectedBlocks);
     }
 
     /** The configuration the mod started with. */
@@ -67,6 +72,11 @@ public final class BeaCraftConfig {
     /** Does a crafting table or furnace she had to set down go back into her inventory when she is done. */
     public boolean pickUpPlacedTable() {
         return pickUpPlacedTable;
+    }
+
+    /** Blocks a path never breaks: ids, #tags and *suffixes (see ProtectedBlocks). */
+    public List<String> protectedBlocks() {
+        return protectedBlocks;
     }
 
     /** off, plan or full: how much of the walking Baritone is allowed to do. */
@@ -95,6 +105,7 @@ public final class BeaCraftConfig {
         boolean baritoneDebugRender = DEFAULT_BARITONE_DEBUG_RENDER;
         boolean allowAirPlace = DEFAULT_ALLOW_AIR_PLACE;
         boolean pickUpPlacedTable = DEFAULT_PICK_UP_PLACED_TABLE;
+        List<String> protectedBlocks = com.example.beacraft.utils.ProtectedBlocks.DEFAULTS;
 
         if (Files.exists(path)) {
             try {
@@ -118,24 +129,30 @@ public final class BeaCraftConfig {
                     if (json.has("pickUpPlacedTable")) {
                         pickUpPlacedTable = json.get("pickUpPlacedTable").getAsBoolean();
                     }
+                    if (json.has("protectedBlocks") && json.get("protectedBlocks").isJsonArray()) {
+                        List<String> own = new ArrayList<>();
+                        json.getAsJsonArray("protectedBlocks").forEach(e -> own.add(e.getAsString()));
+                        protectedBlocks = own;
+                    }
                 }
             } catch (Exception e) {
                 LOGGER.error("Could not read " + path + ", falling back to defaults.", e);
             }
         } else {
-            write(path, host, port, baritoneMode, baritoneDebugRender, allowAirPlace, pickUpPlacedTable);
+            write(path, host, port, baritoneMode, baritoneDebugRender, allowAirPlace, pickUpPlacedTable, protectedBlocks);
         }
 
         // the property still wins: it is how you run two clients on one machine
         host = System.getProperty("beacraft.host", host);
         port = Integer.getInteger("beacraft.port", port);
 
-        current = new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender, allowAirPlace, pickUpPlacedTable);
+        current = new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender, allowAirPlace, pickUpPlacedTable,
+                protectedBlocks);
         return current;
     }
 
     private static void write(Path path, String host, int port, String baritoneMode,
-            boolean baritoneDebugRender, boolean allowAirPlace, boolean pickUpPlacedTable) {
+            boolean baritoneDebugRender, boolean allowAirPlace, boolean pickUpPlacedTable, List<String> protectedBlocks) {
         JsonObject json = new JsonObject();
         json.addProperty("host", host);
         json.addProperty("port", port);
@@ -143,6 +160,9 @@ public final class BeaCraftConfig {
         json.addProperty("baritoneDebugRender", baritoneDebugRender);
         json.addProperty("allowAirPlace", allowAirPlace);
         json.addProperty("pickUpPlacedTable", pickUpPlacedTable);
+        com.google.gson.JsonArray kept = new com.google.gson.JsonArray();
+        protectedBlocks.forEach(kept::add);
+        json.add("protectedBlocks", kept);
         try {
             Files.createDirectories(path.getParent());
             Files.writeString(path, GSON.toJson(json));

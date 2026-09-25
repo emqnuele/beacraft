@@ -31,6 +31,10 @@ public final class Pathfinder {
     private static final double BRIDGE_SURCHARGE = 2.0;
     private static final double HAZARD_PROXIMITY_PENALTY = 12.0;
     private static final double WATER_SURCHARGE = 1.0;
+    // a door opened on the way costs a moment, far less than digging round it
+    private static final double DOOR_SURCHARGE = 1.0;
+    // octile distance is at most this times the straight line: keeps the ranged estimate admissible
+    private static final double OCTILE_PER_EUCLID = Math.sqrt(4.0 - 2.0 * SQRT2);
 
     private static final int[][] CARDINALS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     private static final int[][] DIAGONALS = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
@@ -39,6 +43,16 @@ public final class Pathfinder {
     }
 
     public static PathResult findPath(BlockPos start, BlockPos goal, WorldOracle world, PathOptions options) {
+        return findPath(start, goal, 0.0, world, options);
+    }
+
+    /**
+     * @param range how close to {@code goal} counts as there, in blocks from its
+     *     centre: 0 is the goal cell itself, 4 is anywhere she could reach it from
+     */
+    public static PathResult findPath(BlockPos start, BlockPos goal, double range, WorldOracle world,
+            PathOptions options) {
+        Search search = new Search(goal, range * OCTILE_PER_EUCLID, world, options);
         Comparator<PathNode> cheapestFirst = Comparator
                 .comparingDouble((PathNode node) -> node.fCost)
                 // among equal estimates prefer the node that already walked further:
@@ -49,7 +63,7 @@ public final class Pathfinder {
         Map<BlockPos, Double> bestCost = new HashMap<>();
         Set<BlockPos> closed = new HashSet<>();
 
-        PathNode startNode = new PathNode(start, PathNode.ActionType.WALK, null, 0, heuristic(start, goal));
+        PathNode startNode = new PathNode(start, PathNode.ActionType.WALK, null, 0, search.heuristic(start));
         open.add(startNode);
         bestCost.put(start, 0.0);
 
@@ -63,14 +77,14 @@ public final class Pathfinder {
             }
             expanded++;
 
-            if (current.pos.equals(goal)) {
+            if (current.pos.distSqr(goal) <= range * range) {
                 return new PathResult(PathResult.Status.COMPLETE, reconstruct(current), expanded);
             }
             if (isCloser(current, closest)) {
                 closest = current;
             }
 
-            for (PathNode neighbor : expand(current, goal, world, options)) {
+            for (PathNode neighbor : search.expand(current)) {
                 if (closed.contains(neighbor.pos)) {
                     continue;
                 }
@@ -90,13 +104,14 @@ public final class Pathfinder {
     }
 
     /**
-     * Octile distance on the horizontal plane. Never overestimates: every edge
-     * moves at most one block diagonally and costs at least as much.
+     * Octile distance on the horizontal plane, less what the range forgives.
+     * Never overestimates: every edge moves at most one block diagonally and
+     * costs at least as much.
      */
-    private static double heuristic(BlockPos from, BlockPos goal) {
+    private static double heuristic(BlockPos from, BlockPos goal, double slack) {
         int dx = Math.abs(goal.getX() - from.getX());
         int dz = Math.abs(goal.getZ() - from.getZ());
-        return (dx + dz) + (SQRT2 - 2.0) * Math.min(dx, dz);
+        return Math.max(0.0, (dx + dz) + (SQRT2 - 2.0) * Math.min(dx, dz) - slack);
     }
 
     private static boolean isCloser(PathNode candidate, PathNode incumbent) {
@@ -120,88 +135,99 @@ public final class Pathfinder {
 
     // --- the movement model -------------------------------------------------
 
-    private static List<PathNode> expand(PathNode from, BlockPos goal, WorldOracle world, PathOptions options) {
-        List<PathNode> moves = new ArrayList<>();
-        BlockPos p = from.pos;
+    /** One search: where it is going, how close counts, and what the world and the options allow. */
+    private record Search(BlockPos goal, double slack, WorldOracle world, PathOptions options) {
 
-        for (int[] dir : CARDINALS) {
-            horizontal(moves, from, goal, world, options, dir[0], dir[1], 1.0, true);
+        double heuristic(BlockPos from) {
+            return Pathfinder.heuristic(from, goal, slack);
         }
-        for (int[] dir : DIAGONALS) {
-            if (canCutCorner(p, dir[0], dir[1], world)) {
-                horizontal(moves, from, goal, world, options, dir[0], dir[1], SQRT2, false);
+
+        List<PathNode> expand(PathNode from) {
+            List<PathNode> moves = new ArrayList<>();
+            BlockPos p = from.pos;
+
+            for (int[] dir : CARDINALS) {
+                horizontal(moves, from, dir[0], dir[1], 1.0, true);
             }
-        }
-
-        if (options.allowPillaring() && bodyFits(p.above(), world) && world.isPassable(p.above(2))) {
-            add(moves, from, goal, p.above(), PathNode.ActionType.PILLAR, PILLAR_COST, world);
-        }
-
-        if (options.allowMining()) {
-            BlockPos below = p.below();
-            double breaking = world.breakCost(below);
-            if (world.isSolid(below) && Double.isFinite(breaking) && standable(below, world)) {
-                add(moves, from, goal, below, PathNode.ActionType.MINE_DOWN,
-                        MINE_DOWN_SURCHARGE + breaking, world);
+            for (int[] dir : DIAGONALS) {
+                if (canCutCorner(p, dir[0], dir[1], world)) {
+                    horizontal(moves, from, dir[0], dir[1], SQRT2, false);
+                }
             }
+
+            if (options.allowPillaring() && bodyFits(p.above(), world) && world.isPassable(p.above(2))) {
+                add(moves, from, p.above(), PathNode.ActionType.PILLAR, PILLAR_COST);
+            }
+
+            if (options.allowMining()) {
+                BlockPos below = p.below();
+                double breaking = world.breakCost(below);
+                if (world.isSolid(below) && Double.isFinite(breaking) && standable(below, world)) {
+                    add(moves, from, below, PathNode.ActionType.MINE_DOWN,
+                            MINE_DOWN_SURCHARGE + breaking);
+                }
+            }
+
+            return moves;
         }
 
-        return moves;
-    }
+        void horizontal(List<PathNode> moves, PathNode from, int dx, int dz, double stepCost, boolean cardinal) {
+            BlockPos p = from.pos;
+            BlockPos target = p.offset(dx, 0, dz);
 
-    private static void horizontal(List<PathNode> moves, PathNode from, BlockPos goal, WorldOracle world,
-            PathOptions options, int dx, int dz, double stepCost, boolean cardinal) {
-        BlockPos p = from.pos;
-        BlockPos target = p.offset(dx, 0, dz);
+            if (bodyFits(target, world)) {
+                if (standable(target, world)) {
+                    double surcharge = world.isWater(target) ? WATER_SURCHARGE : 0.0;
+                    add(moves, from, target, PathNode.ActionType.WALK, stepCost + surcharge);
+                    return;
+                }
 
-        if (bodyFits(target, world)) {
-            if (standable(target, world)) {
-                double surcharge = world.isWater(target) ? WATER_SURCHARGE : 0.0;
-                add(moves, from, goal, target, PathNode.ActionType.WALK, stepCost + surcharge, world);
+                BlockPos landing = firstFooting(target, world, options.maxFall());
+                if (landing != null) {
+                    int drop = target.getY() - landing.getY();
+                    add(moves, from, landing, PathNode.ActionType.FALL,
+                            stepCost + drop * FALL_SURCHARGE_PER_BLOCK);
+                    return;
+                }
+
+                // only reached when there is no landing we would survive, which is
+                // exactly when a gap is worth spending blocks on
+                if (options.allowBridging() && cardinal) {
+                    add(moves, from, target, PathNode.ActionType.BRIDGE,
+                            stepCost + BRIDGE_SURCHARGE);
+                }
                 return;
             }
 
-            BlockPos landing = firstFooting(target, world, options.maxFall());
-            if (landing != null) {
-                int drop = target.getY() - landing.getY();
-                add(moves, from, goal, landing, PathNode.ActionType.FALL,
-                        stepCost + drop * FALL_SURCHARGE_PER_BLOCK, world);
+            if (!cardinal) {
+                return; // diagonal jumps and diagonal mining are not reliable in vanilla movement
+            }
+
+            if (doorway(target, world) && standable(target, world)) {
+                add(moves, from, target, PathNode.ActionType.OPEN, stepCost + DOOR_SURCHARGE);
                 return;
             }
 
-            // only reached when there is no landing we would survive, which is
-            // exactly when a gap is worth spending blocks on
-            if (options.allowBridging() && cardinal) {
-                add(moves, from, goal, target, PathNode.ActionType.BRIDGE,
-                        stepCost + BRIDGE_SURCHARGE, world);
+            BlockPos stepUp = target.above();
+            if (world.isSolid(target) && !world.isTall(target) && bodyFits(stepUp, world) && standable(stepUp, world)
+                    && world.isPassable(p.above(2))) {
+                add(moves, from, stepUp, PathNode.ActionType.JUMP, stepCost + JUMP_SURCHARGE);
+                return;
             }
-            return;
-        }
 
-        if (!cardinal) {
-            return; // diagonal jumps and diagonal mining are not reliable in vanilla movement
-        }
-
-        BlockPos stepUp = target.above();
-        if (world.isSolid(target) && bodyFits(stepUp, world) && standable(stepUp, world)
-                && world.isPassable(p.above(2))) {
-            add(moves, from, goal, stepUp, PathNode.ActionType.JUMP, stepCost + JUMP_SURCHARGE, world);
-            return;
-        }
-
-        if (options.allowMining() && standable(target, world)) {
-            double breaking = world.breakCost(target) + world.breakCost(target.above());
-            if (Double.isFinite(breaking)) {
-                add(moves, from, goal, target, PathNode.ActionType.MINE,
-                        stepCost + MINE_SURCHARGE + breaking, world);
+            if (options.allowMining() && standable(target, world)) {
+                double breaking = world.breakCost(target) + world.breakCost(target.above());
+                if (Double.isFinite(breaking)) {
+                    add(moves, from, target, PathNode.ActionType.MINE,
+                            stepCost + MINE_SURCHARGE + breaking);
+                }
             }
         }
-    }
 
-    private static void add(List<PathNode> moves, PathNode from, BlockPos goal, BlockPos pos,
-            PathNode.ActionType action, double cost, WorldOracle world) {
-        double total = cost + (nearHazard(pos, world) ? HAZARD_PROXIMITY_PENALTY : 0.0);
-        moves.add(new PathNode(pos, action, from, from.gCost + total, heuristic(pos, goal)));
+        void add(List<PathNode> moves, PathNode from, BlockPos pos, PathNode.ActionType action, double cost) {
+            double total = cost + (nearHazard(pos, world) ? HAZARD_PROXIMITY_PENALTY : 0.0);
+            moves.add(new PathNode(pos, action, from, from.gCost + total, heuristic(pos)));
+        }
     }
 
     /** The player is two blocks tall, and neither of them may be something that hurts. */
@@ -216,10 +242,20 @@ public final class Pathfinder {
             return true;
         }
         BlockPos support = feet.below();
-        if (world.isHazard(support)) {
+        // a fence or a wall holds her half a block higher than the cell says
+        if (world.isHazard(support) || world.isTall(support)) {
             return false;
         }
         return world.isSolid(support) || world.isWater(support);
+    }
+
+    /** A door or a gate she can open with her hand, and nothing else in the way of her body. */
+    private static boolean doorway(BlockPos feet, WorldOracle world) {
+        BlockPos head = feet.above();
+        boolean feetOk = world.isPassable(feet) || world.isOpenable(feet);
+        boolean headOk = world.isPassable(head) || world.isOpenable(head);
+        return feetOk && headOk && (world.isOpenable(feet) || world.isOpenable(head))
+                && !world.isHazard(feet) && !world.isHazard(head);
     }
 
     /** Walking diagonally past a corner clips the block; require both sides open. */

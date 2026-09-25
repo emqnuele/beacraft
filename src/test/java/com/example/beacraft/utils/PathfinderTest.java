@@ -317,4 +317,55 @@ class PathfinderTest {
 
         assertSame(PathResult.Status.FAILED, result.status());
     }
+
+    @Test
+    @DisplayName("with a range it stops as soon as the goal is that close")
+    void stopsWithinRange() {
+        FakeWorld world = FakeWorld.flatGroundAt(0);
+        PathResult result = Pathfinder.findPath(at(0, 1, 0), at(10, 1, 0), 4.0, world, PathOptions.walkOnly());
+        assertSame(PathResult.Status.COMPLETE, result.status());
+        assertEquals(at(6, 1, 0), last(result));
+    }
+
+    @Test
+    @DisplayName("a goal inside a block is reached from beside it once a range allows it")
+    void aSolidGoalNeedsARange() {
+        FakeWorld world = FakeWorld.flatGroundAt(0).put(FakeWorld.Kind.SOLID, at(8, 1, 0), at(8, 2, 0));
+        PathResult exact = Pathfinder.findPath(at(0, 1, 0), at(8, 1, 0), world, PathOptions.walkOnly().withMaxNodes(3000));
+        PathResult near = Pathfinder.findPath(at(0, 1, 0), at(8, 1, 0), 1.0, world, PathOptions.walkOnly());
+        assertNotEquals(PathResult.Status.COMPLETE, exact.status());
+        assertSame(PathResult.Status.COMPLETE, near.status());
+        assertEquals(1.0, last(near).distSqr(at(8, 1, 0)), 1e-9);
+    }
+
+    @Test
+    @DisplayName("goes through a door in a wall instead of digging or walking round")
+    void throughADoor() {
+        FakeWorld world = FakeWorld.flatGroundAt(0)
+                .box(FakeWorld.Kind.SOLID, 5, 1, -30, 5, 2, 30)
+                .put(FakeWorld.Kind.DOOR, at(5, 1, 0), at(5, 2, 0));
+        PathResult result = Pathfinder.findPath(at(0, 1, 0), at(10, 1, 0), world, PathOptions.full());
+        assertSame(PathResult.Status.COMPLETE, result.status());
+        assertTrue(result.nodes().stream().anyMatch(n -> n.action == PathNode.ActionType.OPEN && n.pos.equals(at(5, 1, 0))));
+        assertTrue(result.nodes().stream().noneMatch(n -> n.action == PathNode.ActionType.MINE));
+    }
+
+    @Test
+    @DisplayName("a room of doors is never dug through: it is left, or opened")
+    void doorsAreNeverMined() {
+        FakeWorld world = FakeWorld.flatGroundAt(0).box(FakeWorld.Kind.DOOR, 5, 1, -30, 5, 2, 30);
+        PathResult result = Pathfinder.findPath(at(0, 1, 0), at(10, 1, 0), world, PathOptions.full());
+        assertTrue(result.nodes().stream().noneMatch(n -> n.action == PathNode.ActionType.MINE),
+                "a path broke a door");
+    }
+
+    @Test
+    @DisplayName("a fence is no step: the walk goes round it (the live bug: a path over a fence line)")
+    void fencesAreNotSteps() {
+        FakeWorld world = FakeWorld.flatGroundAt(0).box(FakeWorld.Kind.FENCE, 5, 1, -5, 5, 1, 5);
+        PathResult result = Pathfinder.findPath(at(0, 1, 0), at(10, 1, 0), world, PathOptions.walkOnly());
+        assertSame(PathResult.Status.COMPLETE, result.status());
+        assertTrue(result.nodes().stream().noneMatch(n -> n.pos.getY() != 1), "climbed onto the fence: " + result.nodes());
+        assertTrue(result.nodes().stream().anyMatch(n -> Math.abs(n.pos.getZ()) >= 6), "did not go round");
+    }
 }

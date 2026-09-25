@@ -737,6 +737,134 @@ def e13(c: Ctx, row: Row) -> None:
 
 # --- movement ----------------------------------------------------------------
 
+@scenario("M-range", "move", "move_to 12 blocks away with range 4",
+          "stops within 4 blocks of the target, and says so")
+def m_range(c: Ctx, row: Row) -> None:
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=40.0, x=12, y=FEET, z=0, range=4)
+    x, _, z = c.w.pos()
+    d = ((x - 12.5) ** 2 + (z - 0.5) ** 2) ** 0.5
+    row.said, row.world = text_of(p), f"x={x:.1f} distance={d:.1f}"
+    row.ok = succeeded(p) and d <= 4.6 and x < 10.5
+
+
+def _pen(c: Ctx, door: str) -> None:
+    """A 5x5 stone pen at x 4..8, z -2..2, two high, roofed, a door in the middle of its west wall."""
+    c.w.fill((4, FEET, -2), (8, FEET + 2, 2), "stone")
+    c.w.fill((5, FEET, -1), (7, FEET + 1, 1), "air")
+    c.w.set_block((4, FEET, 0), f"{door}[facing=east,half=lower]")
+    c.w.set_block((4, FEET + 1, 0), f"{door}[facing=east,half=upper]")
+
+
+@scenario("M-door", "move", "move_to inside a roofed stone pen whose only way in is a closed oak door",
+          "opens the door and walks in; the door and every wall block still there")
+def m_door(c: Ctx, row: Row) -> None:
+    _pen(c, "oak_door")
+    c.w.give("stone_pickaxe", 1)
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=40.0, x=6, y=FEET, z=0)
+    x, _, z = c.w.pos()
+    door = c.w.is_block((4, FEET, 0), "oak_door")
+    walls = c.w.placed([(4, FEET, -2), (4, FEET, 2), (4, FEET + 1, 1), (4, FEET + 1, -1), (4, FEET, 1), (4, FEET, -1)],
+                       "stone")
+    row.said, row.world = text_of(p), f"x={x:.1f} z={z:.1f} door={door} walls={walls}/6"
+    row.ok = succeeded(p) and 5 <= x < 8 and door and walls == 6 and "door" in text_of(p)
+
+
+@scenario("M-glass", "move", "move_to into a stone cell whose side facing her is glass, pickaxe carried",
+          "digs through stone, never the glass")
+def m_glass(c: Ctx, row: Row) -> None:
+    c.w.fill((9, FEET, -1), (11, FEET + 2, 1), "stone")
+    c.w.fill((10, FEET, 0), (10, FEET + 1, 0), "air")
+    c.w.set_block((9, FEET, 0), "glass")
+    c.w.set_block((9, FEET + 1, 0), "glass")
+    c.w.give("stone_pickaxe", 1)
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=60.0, x=10, y=FEET, z=0)
+    x, _, z = c.w.pos()
+    glass = c.w.placed([(9, FEET, 0), (9, FEET + 1, 0)], "glass")
+    row.said, row.world = text_of(p), f"x={x:.1f} z={z:.1f} glass={glass}/2"
+    row.ok = succeeded(p) and glass == 2 and int(x) == 10 and int(z) == 0
+
+
+@scenario("M-gentle", "move", "move_to past a stone wall with a way round it, pickaxe in hand",
+          "walks round: the wall is whole")
+def m_gentle(c: Ctx, row: Row) -> None:
+    c.w.fill((5, FEET, -5), (5, FEET + 1, 5), "stone")
+    c.w.give("stone_pickaxe", 1)
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=60.0, x=10, y=FEET, z=0)
+    x, _, _ = c.w.pos()
+    whole = c.w.placed([(5, y, z) for y in (FEET, FEET + 1) for z in range(-5, 6)], "stone")
+    row.said, row.world = text_of(p), f"x={x:.1f} wall={whole}/22"
+    row.ok = succeeded(p) and whole == 22 and x >= 8.5
+
+
+@scenario("M-fence", "move", "move_to past a fence line with a way round it",
+          "walks round: a fence is 1.5 high and no step to jump onto")
+def m_fence(c: Ctx, row: Row) -> None:
+    c.w.fill((5, FEET, -5), (5, FEET, 5), "oak_fence")
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=60.0, x=10, y=FEET, z=0)
+    x, _, _ = c.w.pos()
+    whole = c.w.placed([(5, FEET, z) for z in range(-5, 6)], "oak_fence")
+    row.said, row.world = text_of(p), f"x={x:.1f} fence={whole}/11"
+    row.ok = succeeded(p) and x >= 8.5 and whole == 11 and row.seconds < 15
+
+
+@scenario("M-nudge", "move", "move_to down a roofed corridor two shulkers block (entities the planner cannot see)",
+          "steps aside once and tries again, then says she is stuck; no endless loop")
+def m_nudge(c: Ctx, row: Row) -> None:
+    c.w.fill((2, FEET, -1), (8, FEET + 2, 1), "stone")
+    c.w.fill((2, FEET, 0), (8, FEET + 1, 0), "air")
+    c.w.cmd("summon shulker 5 -57 0 {NoAI:1b}")
+    c.w.cmd("summon shulker 5 -56 0 {NoAI:1b,NoGravity:1b}")
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=60.0, x=10, y=FEET, z=0)
+    said = text_of(p) + " | " + " / ".join((p or {}).get("log") or [])
+    row.said, row.world = said, f"x={c.w.pos()[0]:.1f}"
+    stuck = result_of(p).startswith("FAILURE") or "stuck" in text_of(p)
+    row.ok = stuck and "stepped aside" in said and row.seconds < 40
+
+
+@scenario("M-away", "move", "move_away 8 on open ground",
+          "SUCCESS at least 60% of that away from where she stood")
+def m_away(c: Ctx, row: Row) -> None:
+    c.fresh()
+    x0, _, z0 = c.w.pos()
+    p, row.seconds = c.run("move_away", timeout=40.0, distance=8)
+    x, _, z = c.w.pos()
+    d = ((x - x0) ** 2 + (z - z0) ** 2) ** 0.5
+    row.said, row.world = text_of(p), f"moved {d:.1f}"
+    row.ok = succeeded(p) and d >= 4.8
+
+
+@scenario("M-surface", "move", "go_to_surface from a pocket 5 blocks under the grass, pickaxe carried",
+          "digs a staircase up and ends under open sky")
+def m_surface(c: Ctx, row: Row) -> None:
+    c.w.set_block((0, -62, 0), "air")
+    c.w.set_block((0, -61, 0), "air")
+    c.w.give("stone_pickaxe", 1)
+    c.w.cmd(f"tp {c.w.player} 0.5 -62 0.5 0 0")
+    try:
+        c.fresh(2.0)
+        p, row.seconds = c.run("go_to_surface", timeout=130.0)
+        x, y, z = c.w.pos()
+    finally:
+        c.w.restore_ground((-8, 0, -8), (8, 0, 8))
+    row.said, row.world = text_of(p), f"at ({x:.1f}, {y:.1f}, {z:.1f})"
+    row.ok = succeeded(p) and y >= FEET - 0.01
+
+
+@scenario("M-sky", "move", "go_to_surface standing in the open",
+          "SUCCESS at once: already under the sky")
+def m_sky(c: Ctx, row: Row) -> None:
+    c.fresh()
+    p, row.seconds = c.run("go_to_surface", timeout=20.0)
+    row.said, row.world = text_of(p), ""
+    row.ok = succeeded(p) and "already" in text_of(p) and row.seconds < 2
+
+
 @scenario("E16", "move", "pillar_up 3 with cobblestone", "SUCCESS, three blocks higher")
 def e16(c: Ctx, row: Row) -> None:
     c.w.give("cobblestone", 16)

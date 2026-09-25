@@ -18,6 +18,11 @@ public interface PathPlanner {
     /** Ask for a route. Replaces whatever was being planned before. */
     void request(BlockPos from, BlockPos to, PathOptions options);
 
+    /** Ask for a route to anywhere within {@code range} blocks of {@code to}. */
+    default void request(BlockPos from, BlockPos to, double range, PathOptions options) {
+        request(from, to, options);
+    }
+
     /** The finished plan, or null while it is still being worked out. */
     PathResult poll();
 

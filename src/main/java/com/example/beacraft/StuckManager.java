@@ -91,7 +91,8 @@ public class StuckManager {
 
     private static void checkVisualOscillation(Minecraft client, String currentAction) {
         float currentYaw = client.player.getYRot();
-        float deltaYaw = Math.abs(currentYaw - lastYaw);
+        // 359 to 1 is a two-degree turn, not a swing of 358
+        float deltaYaw = Math.abs(net.minecraft.util.Mth.wrapDegrees(currentYaw - lastYaw));
 
         if (deltaYaw > YAW_OSCILLATION_THRESHOLD) {
             oscillationCounter++;
@@ -121,6 +122,14 @@ public class StuckManager {
         Vec3 pos = client.player.position();
         String where = com.example.beacraft.utils.Fmt.pos((int) Math.floor(pos.x), (int) Math.floor(pos.y),
                 (int) Math.floor(pos.z));
+        // once per walk, a few steps aside and a fresh plan before the walk is given up
+        if (ActionManager.getCurrentSkill() instanceof com.example.beacraft.skills.MoveSkill move && move.nudge(client)) {
+            LOGGER.info("StuckManager: nudging the walk at " + where + " (" + reason + ")");
+            ActionManager.reportReflex("unstuck", "stepped aside at " + where + " after " + describe(reason)
+                    + ", and planned the walk again", null);
+            resetState(client);
+            return;
+        }
         String interrupted = ActionManager.interrupt("stuck: " + reason + " at " + where);
         ActionManager.reportReflex("unstuck", actionName + " stopped: " + describe(reason) + " at " + where,
                 interrupted);

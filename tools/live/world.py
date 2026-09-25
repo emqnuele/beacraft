@@ -86,3 +86,16 @@ class World:
         cx, cy, cz = center
         return [(x, y, z) for x in range(cx - r, cx + r + 1) for y in range(cy - dy, cy + dy + 1)
                 for z in range(cz - r, cz + r + 1) if self.is_block((x, y, z), block)]
+
+    def pos(self) -> tuple[float, float, float]:
+        """Where she stands, asked of the server."""
+        nums = re.findall(r"(-?\d+(?:\.\d+)?)d", self.cmd(f"data get entity {self.player} Pos"))
+        x, y, z = (float(n) for n in nums[:3])
+        return x, y, z
+
+    def restore_ground(self, a: Cell, b: Cell) -> None:
+        """Put back the stone a scenario dug out below the surface; reset only rebuilds dirt and grass."""
+        self.fill((a[0], -63, a[2]), (b[0], -61, b[2]), "stone")
+        self.fill((a[0], -60, a[2]), (b[0], -59, b[2]), "dirt")
+        self.fill((a[0], GROUND, a[2]), (b[0], GROUND, b[2]), "grass_block")
+

@@ -1,5 +1,16 @@
 package com.example.beacraft.utils;
 
+import com.example.beacraft.BeaCraftConfig;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import java.util.HashSet;
+import java.util.Set;
+
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.client.Minecraft;
@@ -18,6 +29,10 @@ public final class MinecraftWorldOracle implements WorldOracle {
 
     private final Level world;
     private final Player player;
+
+    // the protected blocks, resolved once per world: tags only exist once the server has sent them
+    private static Level resolvedFor;
+    private static Set<Block> resolved = Set.of();
 
     public MinecraftWorldOracle(Minecraft client) {
         this.world = client.level;
@@ -60,10 +75,27 @@ public final class MinecraftWorldOracle implements WorldOracle {
     }
 
     @Override
+    public boolean isTall(BlockPos pos) {
+        var shape = world.getBlockState(pos).getCollisionShape(world, pos);
+        return !shape.isEmpty() && shape.max(Direction.Axis.Y) > 1.0;
+    }
+
+    @Override
+    public boolean isOpenable(BlockPos pos) {
+        BlockState state = world.getBlockState(pos);
+        // an iron door needs redstone, not a hand
+        return state.getBlock() instanceof DoorBlock door && door.type().canOpenByHand()
+                || state.getBlock() instanceof FenceGateBlock;
+    }
+
+    @Override
     public double breakCost(BlockPos pos) {
         BlockState state = world.getBlockState(pos);
         if (state.isAir()) {
             return 0.0;
+        }
+        if (protectedSet(world).contains(state.getBlock())) {
+            return Double.POSITIVE_INFINITY; // someone built it to use: a path goes round it
         }
         // accounts for the tool in hand, enchantments, footing and haste
         float progressPerTick = state.getDestroyProgress(player, world, pos);
@@ -72,5 +104,23 @@ public final class MinecraftWorldOracle implements WorldOracle {
         }
         // ticks to break, expressed in walked blocks (a block is walked in ~5 ticks)
         return (1.0 / progressPerTick) / 5.0;
+    }
+
+    /** Every block the configured list protects, in this world. */
+    public static synchronized Set<Block> protectedSet(Level level) {
+        if (level != resolvedFor) {
+            ProtectedBlocks rules = new ProtectedBlocks(BeaCraftConfig.current().protectedBlocks());
+            Set<Block> out = new HashSet<>();
+            for (Block b : BuiltInRegistries.BLOCK) {
+                BlockState s = b.defaultBlockState();
+                String id = BuiltInRegistries.BLOCK.getKey(b).getPath();
+                if (rules.protects(id, tag -> s.is(TagKey.create(Registries.BLOCK, Identifier.parse(tag))))) {
+                    out.add(b);
+                }
+            }
+            resolved = Set.copyOf(out);
+            resolvedFor = level;
+        }
+        return resolved;
     }
 }

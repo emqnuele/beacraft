@@ -29,6 +29,8 @@ public class MoveSkill implements Skill {
         FOLLOWING,
         /** Baritone is doing the walking; we keep our hands off the keys. */
         HANDED_OVER,
+        /** Stepping aside to get unstuck, then planning again. */
+        NUDGING,
         FINISHED
     }
 
@@ -43,6 +45,17 @@ public class MoveSkill implements Skill {
     private boolean allowPillaring = true;
     private boolean allowBridging = true;
     private boolean allowMining = true;
+    // how close counts as there; up to the arrival tolerance it only forgives, beyond it the plan aims there
+    private double range;
+    private boolean mayNudge = true;
+    // this plan still has its first try, the one that breaks nothing
+    private boolean gentleFirst = true;
+    private final java.util.Set<BlockPos> doorsOpened = new java.util.HashSet<>();
+    private int doorWait = 0;
+    private boolean nudged = false;
+    private BlockPos nudgedAt;
+    private final List<String> log = new java.util.ArrayList<>();
+    private MoveAwaySkill nudger;
 
     /** Close enough: the target block itself is often occupied or unstandable. */
     private static final double ARRIVAL_TOLERANCE = 1.5;
@@ -54,6 +67,17 @@ public class MoveSkill implements Skill {
     private static final double MIN_PROGRESS = 0.25;
     /** Degrees per tick the head may turn. Matches the walk we drive ourselves. */
     private static final float LOOK_SPEED = 12.0f;
+    // the path that breaks nothing only has to be found nearby: a wall with a door, a gap round a fence
+    private static final int GENTLE_NODES = 5_000;
+    // ticks after a click on a door before it may be clicked again: a second click shuts it
+    private static final int DOOR_CLICK_TICKS = 10;
+    private static final double MAX_RANGE = 32.0;
+
+    /** A walk that is itself the step aside: it must not step aside again. */
+    public MoveSkill withoutNudge() {
+        mayNudge = false;
+        return this;
+    }
 
     private boolean partialPath = false;
     private int replans = 0;
@@ -63,6 +87,7 @@ public class MoveSkill implements Skill {
     private PathResult.Status lastStatus = PathResult.Status.FAILED;
     private PathPlanner planner;
     private boolean planRequested = false;
+    private long planStarted;
 
     private String result = "SUCCESS";
     private boolean stoppedEarly = false;
@@ -85,6 +110,8 @@ public class MoveSkill implements Skill {
             double y = params.get("y").getAsDouble();
             double z = params.get("z").getAsDouble();
             this.targetPos = new BlockPos((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+            this.range = params.has("range") ? Math.max(0.0, Math.min(MAX_RANGE, params.get("range").getAsDouble()))
+                    : 0.0;
 
             boolean userAllowedPillaring = params.has("allowPillaring") ? params.get("allowPillaring").getAsBoolean()
                     : true;
@@ -196,11 +223,19 @@ public class MoveSkill implements Skill {
 
         switch (state) {
             case CALCULATING:
+                boolean gentle = allowMining && gentleFirst;
                 if (!planRequested) {
                     PathOptions options = new PathOptions(allowMining, allowPillaring, allowBridging,
                             PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
+                    if (gentle) {
+                        // a way round that breaks nothing first; digging only when there is none nearby
+                        options = options.withMining(false).withMaxNodes(GENTLE_NODES);
+                    }
                     planner = Planners.forClient(client);
-                    planner.request(client.player.blockPosition(), targetPos, options);
+                    planStarted = System.nanoTime();
+                    // a small range only forgives the arrival: aiming at "next to it" left her in the doorway
+                    planner.request(client.player.blockPosition(), targetPos, range > ARRIVAL_TOLERANCE ? range : 0.0,
+                            options);
                     planRequested = true;
                 }
 
@@ -209,9 +244,17 @@ public class MoveSkill implements Skill {
                     return; // still being worked out; Baritone takes a few ticks
                 }
                 planRequested = false;
+                LOGGER.info("Path to " + targetPos + " via " + planner.name() + (gentle ? " (breaking nothing)" : "")
+                        + ": " + plan.status() + ", " + plan.nodes().size() + " steps, " + plan.nodesEvaluated()
+                        + " nodes considered, " + com.example.beacraft.utils.Fmt.num((System.nanoTime() - planStarted)
+                        / 1e6) + " ms");
+                if (gentle) {
+                    gentleFirst = false;
+                    if (plan.status() != PathResult.Status.COMPLETE) {
+                        return; // next tick asks again, allowed to dig
+                    }
+                }
                 this.lastStatus = plan.status();
-                LOGGER.info("Path to " + targetPos + " via " + planner.name() + ": " + plan.status() + ", " + plan.nodes().size()
-                        + " steps, " + plan.nodesEvaluated() + " nodes considered");
 
                 if (!plan.isUsable()) {
                     this.result = "FAILURE";
@@ -235,9 +278,24 @@ public class MoveSkill implements Skill {
                 }
 
                 PathNode targetNode = currentPath.get(pathIndex);
+                if (doorWait > 0) {
+                    doorWait--;
+                }
                 if (progress.tick(distanceTo(client, targetNode))) {
                     stopSubSkill(client);
-                    if (++stalls >= MAX_STALLS) {
+                    if (openDoorNearby(client)) {
+                        // a door she walked into: open it and try the same step again
+                        progress.reset();
+                        return;
+                    }
+                    if (++stalls >= MAX_STALLS && nudge(client)) {
+                        // once, before giving up: a few steps aside and a fresh plan
+                        LOGGER.warn("No ground gained towards " + targetNode.pos + " after " + stalls
+                                + " fresh plans; stepping aside first");
+                        stalls = 0;
+                        return;
+                    }
+                    if (stalls >= MAX_STALLS) {
                         LOGGER.warn("No ground gained towards " + targetNode.pos + " after " + stalls
                                 + " fresh plans; giving up");
                         stuck = true;
@@ -248,8 +306,7 @@ public class MoveSkill implements Skill {
                     LOGGER.warn("No ground gained towards " + targetNode.pos + " for "
                             + STUCK_TICKS + " ticks, replanning (" + stalls + "/" + MAX_STALLS + ")");
                     progress.reset();
-                    state = State.CALCULATING;
-                    planRequested = false;
+                    replan();
                     return;
                 }
 
@@ -262,6 +319,15 @@ public class MoveSkill implements Skill {
                     return;
                 }
                 reachedEndOfPath(client);
+                break;
+
+            case NUDGING:
+                nudger.tick(client);
+                if (nudger.isFinished()) {
+                    nudger = null;
+                    progress.reset();
+                    replan();
+                }
                 break;
 
             case FINISHED:
@@ -280,8 +346,9 @@ public class MoveSkill implements Skill {
     private void reachedEndOfPath(Minecraft client) {
         stopSubSkill(client);
         double distance = Math.sqrt(client.player.blockPosition().distSqr(targetPos));
+        lastDistance = distance;
 
-        if (distance <= ARRIVAL_TOLERANCE) {
+        if (distance <= Math.max(range, ARRIVAL_TOLERANCE)) {
             this.result = "SUCCESS";
             finished();
             return;
@@ -294,8 +361,7 @@ public class MoveSkill implements Skill {
             replans++;
             LOGGER.info("Partial path ended " + com.example.beacraft.utils.Fmt.num(distance)
                     + " blocks out, replanning (" + replans + "/" + MAX_REPLANS + ")");
-            state = State.CALCULATING;
-            planRequested = false;
+            replan();
             return;
         }
 
@@ -425,6 +491,11 @@ public class MoveSkill implements Skill {
                     stopSubSkill(client);
                 break;
 
+            case OPEN:
+                openDoor(node.pos, client);
+                simpleMoveTo(node.pos, client);
+                break;
+
             case MINE:
             case MINE_DOWN:
                 if (currentSubSkill == null) {
@@ -461,6 +532,104 @@ public class MoveSkill implements Skill {
                 currentSubSkill.tick(client);
                 break;
         }
+    }
+
+    private void replan() {
+        state = State.CALCULATING;
+        planRequested = false;
+        gentleFirst = true;
+    }
+
+    /**
+     * Take a few steps aside and plan again: what the stuck watchdog asks for
+     * once before it gives up on the walk.
+     *
+     * @return false when it already did, or there is no walk to get back to
+     */
+    public boolean nudge(Minecraft client) {
+        if (nudged || !mayNudge || state == State.FINISHED || state == State.HANDED_OVER) {
+            return false;
+        }
+        nudged = true;
+        stopSubSkill(client);
+        if (planner != null) {
+            planner.cancel();
+        }
+        planRequested = false;
+        nudgedAt = client.player.blockPosition();
+        nudger = new MoveAwaySkill();
+        JsonObject p = new JsonObject();
+        p.addProperty("distance", 3);
+        // away from the step she could not take, not onwards into it
+        BlockPos blocked = currentPath != null && pathIndex < currentPath.size() ? currentPath.get(pathIndex).pos
+                : targetPos;
+        p.addProperty("from_x", blocked.getX() + 0.5);
+        p.addProperty("from_z", blocked.getZ() + 0.5);
+        log.add("stuck at " + com.example.beacraft.utils.Fmt.pos(nudgedAt) + " short of "
+                + com.example.beacraft.utils.Fmt.pos(blocked) + ": stepped aside and planned again");
+        nudger.start(p, client);
+        state = State.NUDGING;
+        return true;
+    }
+
+    // --- doors --------------------------------------------------------------------
+
+    /** The door or gate in this cell (or the one above it), if it is shut and a hand opens it. */
+    private static BlockPos closedDoor(BlockPos feet, Minecraft client) {
+        for (BlockPos p : new BlockPos[] { feet, feet.above() }) {
+            BlockState s = client.level.getBlockState(p);
+            if (s.getBlock() instanceof net.minecraft.world.level.block.DoorBlock door && door.type().canOpenByHand()
+                    && !s.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)) {
+                return p;
+            }
+            if (s.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock
+                    && !s.getValue(net.minecraft.world.level.block.FenceGateBlock.OPEN)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private boolean openDoor(BlockPos feet, Minecraft client) {
+        BlockPos door = closedDoor(feet, client);
+        if (door == null || doorWait > 0 || !client.player.isWithinBlockInteractionRange(door, 0.0)) {
+            return false;
+        }
+        Vec3 eyes = client.player.getEyePosition();
+        Vec3 centre = Vec3.atCenterOf(door);
+        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+        client.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, centre);
+        // crouched, the click would place what she holds instead of opening the door
+        client.options.keyShift.setDown(false);
+        client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(centre, face, door, false));
+        client.player.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        if (doorsOpened.add(door)) {
+            log.add("opened the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door)) + " at "
+                    + com.example.beacraft.utils.Fmt.pos(door));
+        }
+        doorWait = DOOR_CLICK_TICKS;
+        LOGGER.info("Opened the door at " + door);
+        return true;
+    }
+
+    /** Stuck against a shut door or gate she can reach: open the nearest one. */
+    private boolean openDoorNearby(Minecraft client) {
+        BlockPos feet = client.player.blockPosition();
+        BlockPos best = null;
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                BlockPos cell = feet.offset(dx, 0, dz);
+                if (closedDoor(cell, client) != null && (best == null || cell.distSqr(feet) < best.distSqr(feet))) {
+                    best = cell;
+                }
+            }
+        }
+        return best != null && openDoor(best, client);
+    }
+
+    public java.util.Set<BlockPos> doorsOpened() {
+        return doorsOpened;
     }
 
     private void startMine(BlockPos pos, Minecraft client) {
@@ -606,6 +775,10 @@ public class MoveSkill implements Skill {
             planner.cancel();
         }
         planRequested = false;
+        if (nudger != null) {
+            nudger.stop(client);
+            nudger = null;
+        }
         stopSubSkill(client);
         finished();
     }
@@ -645,10 +818,18 @@ public class MoveSkill implements Skill {
                     + ".";
         }
         if ("SUCCESS".equals(result)) {
-            return "Arrived at " + com.example.beacraft.utils.Fmt.pos(targetPos) + ".";
+            String doors = doorsOpened.isEmpty() ? "" : ", opening " + doorsOpened.size()
+                    + (doorsOpened.size() == 1 ? " door" : " doors") + " on the way";
+            if (range > ARRIVAL_TOLERANCE && lastDistance > ARRIVAL_TOLERANCE) {
+                return "Arrived within " + com.example.beacraft.utils.Fmt.num(lastDistance) + " blocks of "
+                        + com.example.beacraft.utils.Fmt.pos(targetPos) + doors + ".";
+            }
+            return "Arrived at " + com.example.beacraft.utils.Fmt.pos(targetPos) + doors + ".";
         }
         if (stuck) {
             return "Stuck on the way to " + com.example.beacraft.utils.Fmt.pos(targetPos)
+                    + (nudgedAt != null ? " (stepped aside at " + com.example.beacraft.utils.Fmt.pos(nudgedAt)
+                            + " and tried again)" : "")
                     + (lastDistance >= 0 ? ", " + com.example.beacraft.utils.Fmt.num(lastDistance) + " blocks short" : "")
                     + ": the path is there but her body cannot follow it (walled in, or wedged).";
         }
@@ -662,5 +843,10 @@ public class MoveSkill implements Skill {
     @Override
     public String getResult() {
         return result;
+    }
+
+    @Override
+    public List<String> log() {
+        return log;
     }
 }

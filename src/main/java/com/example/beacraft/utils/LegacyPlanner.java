@@ -20,11 +20,16 @@ public final class LegacyPlanner implements PathPlanner {
 
     @Override
     public void request(BlockPos from, BlockPos to, PathOptions options) {
+        request(from, to, 0.0, options);
+    }
+
+    @Override
+    public void request(BlockPos from, BlockPos to, double range, PathOptions options) {
         if (client.level == null || client.player == null) {
             pending = new PathResult(PathResult.Status.FAILED, java.util.List.of(), 0);
             return;
         }
-        pending = Pathfinder.findPath(from, to, new MinecraftWorldOracle(client), options);
+        pending = Pathfinder.findPath(from, to, range, new MinecraftWorldOracle(client), options);
     }
 
     @Override

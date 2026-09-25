@@ -10,8 +10,8 @@ import net.minecraft.core.BlockPos;
  */
 final class FakeWorld implements WorldOracle {
 
-    /** MAGMA is the interesting one: solid enough to stand on, and it hurts. */
-    enum Kind { AIR, SOLID, WATER, LAVA, MAGMA }
+    /** MAGMA is the interesting one: solid enough to stand on, and it hurts. A DOOR is a wall you open, a FENCE one too tall to climb. */
+    enum Kind { AIR, SOLID, WATER, LAVA, MAGMA, DOOR, FENCE }
 
     private final int floorY;
     private final Map<BlockPos, Kind> overrides = new HashMap<>();
@@ -68,7 +68,7 @@ final class FakeWorld implements WorldOracle {
     @Override
     public boolean isSolid(BlockPos pos) {
         Kind kind = kindAt(pos);
-        return kind == Kind.SOLID || kind == Kind.MAGMA;
+        return kind == Kind.SOLID || kind == Kind.MAGMA || kind == Kind.DOOR || kind == Kind.FENCE;
     }
 
     @Override
@@ -88,9 +88,22 @@ final class FakeWorld implements WorldOracle {
     }
 
     @Override
+    public boolean isTall(BlockPos pos) {
+        return kindAt(pos) == Kind.FENCE;
+    }
+
+    @Override
+    public boolean isOpenable(BlockPos pos) {
+        return kindAt(pos) == Kind.DOOR;
+    }
+
+    @Override
     public double breakCost(BlockPos pos) {
         if (!isSolid(pos)) {
             return 0.0;
+        }
+        if (kindAt(pos) == Kind.DOOR) {
+            return Double.POSITIVE_INFINITY; // protected: a path goes through it, never breaks it
         }
         return hardness.getOrDefault(pos, 1.0);
     }

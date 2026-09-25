@@ -27,4 +27,14 @@ public interface WorldOracle {
      * never break.
      */
     double breakCost(BlockPos pos);
+
+    /** Taller than a block, like a fence or a wall: nothing she can jump onto or stand on. */
+    default boolean isTall(BlockPos pos) {
+        return false;
+    }
+
+    /** A door or fence gate she opens by hand: a way through, not a wall to dig. */
+    default boolean isOpenable(BlockPos pos) {
+        return false;
+    }
 }

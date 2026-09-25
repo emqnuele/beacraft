@@ -30,7 +30,8 @@ public class ActionManager {
             "find_block", "pillar_up", "mine_down", "bridge", "craft_item", "use_block",
             "smelt_item", "store_item", "retrieve_item", "equip_item", "discard_item",
             "eat_food", "attack_entity", "check_death_log", "request_screenshot", "chat",
-            "goto_player", "follow_player", "give_item", "pickup_items", "build", "scan", "view_container")));
+            "goto_player", "follow_player", "give_item", "pickup_items", "build", "scan", "view_container",
+            "move_away", "go_to_surface")));
 
     /**
      * Actions that only read, speak or turn the head. They run next to whatever
@@ -202,6 +203,10 @@ public class ActionManager {
         switch (action) {
             case "move_to":
                 return new MoveSkill();
+            case "move_away":
+                return new MoveAwaySkill();
+            case "go_to_surface":
+                return new GoToSurfaceSkill();
             case "mine_block":
                 return new MineSkill();
             case "place_block":

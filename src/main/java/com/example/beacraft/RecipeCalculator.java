@@ -14,7 +14,10 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.display.RecipeDisplay;
 import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
+import net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.ShapelessCraftingRecipeDisplay;
 import net.minecraft.world.item.crafting.display.SlotDisplayContext;
 
 /**
@@ -39,12 +42,11 @@ public class RecipeCalculator {
 
         Map<String, Integer> available = getAvailableItems(player.getInventory());
         ContextMap context = SlotDisplayContext.fromLevel(client.level);
-        int slots = gridWidth * gridHeight;
 
         for (RecipeCollection collection : player.getRecipeBook().getCollections()) {
             for (RecipeDisplayEntry entry : collection.getRecipes()) {
                 List<Ingredient> requirements = entry.craftingRequirements().orElse(null);
-                if (requirements == null || requirements.isEmpty() || requirements.size() > slots) {
+                if (requirements == null || requirements.isEmpty() || !fits(entry, gridWidth, gridHeight)) {
                     continue;
                 }
 
@@ -63,6 +65,21 @@ public class RecipeCalculator {
         }
 
         return mergeResults(results);
+    }
+
+    /**
+     * Whether a recipe fits a grid. A shaped recipe fits by its pattern, not by how
+     * many ingredients it has: a slab is three planks in a row, which no 2x2 holds.
+     */
+    public static boolean fits(RecipeDisplayEntry entry, int gridWidth, int gridHeight) {
+        RecipeDisplay display = entry.display();
+        if (display instanceof ShapedCraftingRecipeDisplay shaped) {
+            return shaped.width() <= gridWidth && shaped.height() <= gridHeight;
+        }
+        if (display instanceof ShapelessCraftingRecipeDisplay shapeless) {
+            return shapeless.ingredients().size() <= gridWidth * gridHeight;
+        }
+        return entry.craftingRequirements().map(List::size).orElse(0) <= gridWidth * gridHeight;
     }
 
     public static Map<String, Integer> getAvailableItems(Inventory inv) {

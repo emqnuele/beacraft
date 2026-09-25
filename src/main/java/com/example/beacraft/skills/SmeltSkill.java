@@ -1,211 +1,477 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.FuelChoice;
+import com.example.beacraft.utils.Hands;
+import com.example.beacraft.utils.Inventories;
 import com.example.beacraft.utils.ItemQuery;
-import com.example.beacraft.ActionManager;
+import com.example.beacraft.utils.Workstation;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.inventory.FurnaceMenu;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.FurnaceMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.RecipePropertySet;
+import net.minecraft.world.level.block.entity.FuelValues;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Smelts what she carries, start to finish.
+ *
+ * <p>The nearest furnace within 16 blocks, or the one she carries set down
+ * beside her; she walks to it, opens it, puts in exactly what was asked and
+ * just enough fuel, and waits, taking out what comes out, until it is all
+ * done or the furnace stops. What she put in and did not use comes back out,
+ * and a furnace she set down goes back in her pocket. The old skill needed the
+ * furnace screen already open, never waited and never closed it, and every
+ * later mine hung behind that screen.
+ */
 public class SmeltSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-smelt");
-    private boolean finished = false;
-    private int step = 0;
-    private int timer = 0;
 
-    private String inputItem;
-    private String fuelItem;
+    // every furnace recipe in 26.2 takes the default 200 ticks and makes one item
+    static final int SMELT_TICKS = 200;
+    // ten smelts are 100 s: with walking and a furnace to set down and take back, inside the 150 s budget
+    static final int MAX_PER_CALL = 10;
+    // a smelt takes 200 ticks; this long with nothing coming out, the furnace has stopped
+    private static final int STALL_TICKS = 220;
+    private static final int TAKE_EVERY = 20;
+    private static final int SETTLE_TICKS = 4;
+
+    private static final int INPUT = 0;
+    private static final int FUEL = 1;
+    private static final int OUTPUT = 2;
+    // the player's own slots in a furnace menu: main inventory, then the hotbar
+    private static final int PLAYER_FIRST = 3;
+    private static final int PLAYER_END = 39;
+
+    private enum State { STATION, LOAD, COOK, UNLOAD, LEAVE, FINISHED }
+
+    private State state = State.FINISHED;
     private String result = "SUCCESS";
+    private String message = "";
+    private final List<String> log = new ArrayList<>();
+
+    private String input = "";
+    private String fuel = "";
+    private int wanted;
+    private int fuelWanted;
+    private String capped = "";
+    private Workstation station;
+
+    private int putIn;
+    private int fuelPutIn;
+    private int produced;
+    private String product = "";
+    private int found;
+    private String foundItem = "";
+    private int sinceProgress;
+    private int wait;
 
     @Override
     public void start(JsonObject params, Minecraft client) {
-        if (client.player == null || !(client.player.containerMenu instanceof FurnaceMenu)) {
-            LOGGER.warn("SmeltSkill failed: Furnace GUI not open.");
-            result = "FAILURE_GUI_NOT_OPEN";
-            finished = true;
+        if (client.player == null || client.level == null) {
+            finish("FAILURE_NO_WORLD", "there is no world to smelt in.");
+            return;
+        }
+        String query = params.has("item") ? params.get("item").getAsString()
+                : params.has("input_item") ? params.get("input_item").getAsString() : "";
+        String fuelQuery = params.has("fuel") ? params.get("fuel").getAsString()
+                : params.has("fuel_item") ? params.get("fuel_item").getAsString() : "";
+        int count = params.has("count") ? params.get("count").getAsInt() : 1;
+        if (query.isBlank()) {
+            finish("FAILURE_MISSING_ARGS", "smelt_item needs an item to smelt.");
+            return;
+        }
+        if (count < 1) {
+            finish("FAILURE_INVALID_ARGS", "count must be at least 1.");
             return;
         }
 
-        this.inputItem = params.has("input_item") ? params.get("input_item").getAsString() : null;
-        this.fuelItem = params.has("fuel_item") ? params.get("fuel_item").getAsString() : null;
-        this.step = 0;
-        this.timer = 0;
-        this.finished = false;
+        Inventory inv = client.player.getInventory();
+        RecipePropertySet smeltable = client.level.recipeAccess().propertySet(RecipePropertySet.FURNACE_INPUT);
+        ItemStack sample = ItemStack.EMPTY;
+        for (int i = 0; i < Hands.SLOTS; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!s.isEmpty() && ItemQuery.matches(Hands.id(s), query) && (sample.isEmpty() || smeltable.test(s))) {
+                sample = s;
+            }
+        }
+        if (sample.isEmpty()) {
+            finish("FAILURE_NO_ITEM", "you have no " + ItemQuery.normalize(query) + ".");
+            return;
+        }
+        input = Hands.id(sample);
+        if (!smeltable.test(sample)) {
+            finish("FAILURE_NOT_SMELTABLE", input + " does not smelt in a furnace.");
+            return;
+        }
+        Map<String, Integer> counts = Inventories.counts(inv);
+        int have = counts.getOrDefault(input, 0);
+        wanted = Math.min(count, have);
+        if (wanted < count) {
+            capped = "you carry only " + have + " " + input;
+        }
+        if (wanted > MAX_PER_CALL) {
+            capped = "one smelt_item does at most " + MAX_PER_CALL + " (10 s each); call it again for the rest";
+            wanted = MAX_PER_CALL;
+        }
 
-        LOGGER.info("Starting SmeltSkill. Input: " + inputItem + ", Fuel: " + fuelItem);
+        if (!chooseFuel(client, counts, fuelQuery)) {
+            return;
+        }
+        station = new Workstation(Workstation.Kind.FURNACE, null, true);
+        state = State.STATION;
+        LOGGER.info("smelt " + wanted + " " + input + " with " + fuelWanted + " " + fuel);
+    }
+
+    /** The fuel for the job (see {@link FuelChoice}); the input itself burns only when nothing else does. */
+    private boolean chooseFuel(Minecraft client, Map<String, Integer> counts, String fuelQuery) {
+        FuelValues values = client.level.fuelValues();
+        List<FuelChoice.Option> options = new ArrayList<>();
+        FuelChoice.Option itself = null;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            String id = e.getKey();
+            ItemStack stack = stackOf(client, id);
+            FuelChoice.Option o = new FuelChoice.Option(id, e.getValue() - (id.equals(input) ? wanted : 0),
+                    values.burnDuration(stack));
+            if (o.burnTicks() <= 0 || o.spare() <= 0 || !fuelQuery.isBlank() && !ItemQuery.matches(id, fuelQuery)) {
+                continue;
+            }
+            // a lava bucket leaves its bucket in the fuel slot: only when asked for by name
+            if (fuelQuery.isBlank() && stack.is(Items.LAVA_BUCKET)) {
+                continue;
+            }
+            if (fuelQuery.isBlank() && id.equals(input)) {
+                itself = o;
+                continue;
+            }
+            options.add(o);
+        }
+        if (options.isEmpty() && itself != null) {
+            options.add(itself);
+        }
+        FuelChoice.Pick pick = FuelChoice.choose(options, wanted, SMELT_TICKS);
+        if (pick == null) {
+            finish("FAILURE_NO_FUEL", !options.isEmpty()
+                    ? "your " + options.get(0).id() + " does not burn long enough to smelt one " + input + "."
+                    : fuelQuery.isBlank() ? "nothing you carry burns: coal, charcoal, logs, planks or sticks do."
+                            : "you have no " + ItemQuery.normalize(fuelQuery) + " that burns.");
+            return false;
+        }
+        if (pick.smelts() < wanted) {
+            capped = "your " + pick.id() + " only burns long enough for " + pick.smelts();
+            wanted = pick.smelts();
+        }
+        fuel = pick.id();
+        fuelWanted = pick.items();
+        return true;
+    }
+
+    private static ItemStack stackOf(Minecraft client, String id) {
+        Inventory inv = client.player.getInventory();
+        for (int i = 0; i < Hands.SLOTS; i++) {
+            if (Hands.id(inv.getItem(i)).equals(id)) {
+                return inv.getItem(i);
+            }
+        }
+        return ItemStack.EMPTY;
     }
 
     @Override
     public void tick(Minecraft client) {
-        if (finished || client.player == null)
-            return;
-
-        if (!(client.player.containerMenu instanceof FurnaceMenu)) {
-            LOGGER.warn("GUI Closed unexpectedly.");
-            result = "FAILURE_GUI_LOST";
-            finished = true;
+        if (state == State.FINISHED || client.player == null || client.gameMode == null) {
             return;
         }
-
-        if (timer > 0) {
-            timer--;
-            return;
-        }
-
-        FurnaceMenu handler = (FurnaceMenu) client.player.containerMenu;
-        int syncId = handler.containerId;
-
-        // Sequence:
-        // 0. Collect Output (if any)
-        // 1. Load Input (if requested)
-        // 2. Load Fuel (if requested)
-        // 3. Close & Finish? Or just Finish and leave open? usually leave open to
-        // watch.
-
-        try {
-            switch (step) {
-                case 0: // Check Output Slot (2)
-                    ItemStack output = handler.getSlot(2).getItem();
-                    if (!output.isEmpty()) {
-                        LOGGER.info("Collecting output: " + output.getItem());
-                        // Shift-click output is safe and standard for clearing result
-                        client.gameMode.handleContainerInput(syncId, 2, 0, ContainerInput.QUICK_MOVE, client.player);
-                        timer = 10;
-                    }
-                    step++;
-                    break;
-
-                case 1: // Load Input Slot (0)
-                    if (inputItem != null) {
-                        // Current Input Slot item
-                        ItemStack currentInput = handler.getSlot(0).getItem();
-                        // If slot already has different item, or we need to top up
-                        // Precise Logic:
-                        // 1. Find item in Inv
-                        // 2. Click Inv Slot (PICKUP)
-                        // 3. Click Input Slot (PICKUP - swaps or places)
-                        // 4. Click Inv Slot (PICKUP - puts back swapped item if any)
-
-                        int slotToMove = findSlotWithItem(handler, inputItem);
-                        if (slotToMove != -1) {
-                            LOGGER.info("Moving " + inputItem + " from " + slotToMove + " to Input (0)");
-
-                            // 1. Pick up from Inventory
-                            client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
-                                    client.player);
-
-                            // 2. Place in Input (0)
-                            // Note: This operation is actually ONE tick for us, but the server handles it.
-                            // We must send these packets in sequence.
-                            // But clickSlot is generic. Ideally we wait a bit?
-                            // No, we can send consecutive clicks.
-                            // Wait, if we use timer, we need separate steps.
-
-                            // Let's break this down into micro-steps to be safe and visual.
-                            // But for simplicity, let's try sending immediate sequence.
-                            // Actually, let's use a sub-state or just do it.
-
-                            client.gameMode.handleContainerInput(syncId, 0, 0, ContainerInput.PICKUP, client.player);
-
-                            // 3. Use the original slot to put back whatever we swapped (if any)
-                            // If cursor is not empty (we swapped), put it back.
-                            ItemStack cursor = client.player.containerMenu.getCarried();
-                            if (!cursor.isEmpty()) {
-                                client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
-                                        client.player);
-                            }
-
-                            timer = 10;
-                        } else {
-                            LOGGER.warn("Input item " + inputItem + " not found in inventory.");
-                            result = "FAILURE_ITEM_NOT_FOUND";
-                            finished = true;
-                            return;
-                        }
-                    }
-                    step++;
-                    break;
-
-                case 2: // Load Fuel Slot (1)
-                    if (fuelItem != null) {
-                        int slotToMove = findSlotWithItem(handler, fuelItem);
-                        if (slotToMove != -1) {
-                            LOGGER.info("Moving " + fuelItem + " from " + slotToMove + " to Fuel (1)");
-
-                            // 1. Pick up
-                            client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
-                                    client.player);
-                            // 2. Place in Fuel (1)
-                            client.gameMode.handleContainerInput(syncId, 1, 0, ContainerInput.PICKUP, client.player);
-                            // 3. Return swap
-                            ItemStack cursor = client.player.containerMenu.getCarried();
-                            if (!cursor.isEmpty()) {
-                                client.gameMode.handleContainerInput(syncId, slotToMove, 0, ContainerInput.PICKUP,
-                                        client.player);
-                            }
-
-                            timer = 10;
-                        } else {
-                            LOGGER.warn("Fuel item " + fuelItem + " not found in inventory.");
-                            result = "FAILURE_ITEM_NOT_FOUND";
-                            finished = true;
-                            return;
-                        }
-                    }
-                    step++;
-                    break;
-
-                case 3:
-                    LOGGER.info("Smelting setup complete.");
-                    finished = true;
-                    break;
+        if (wait > 0) {
+            wait--;
+            if (state == State.COOK) {
+                sinceProgress++;
             }
-        } catch (Exception e) {
-            LOGGER.error("Error in SmeltSkill", e);
-            result = "FAILURE_EXCEPTION";
-            finished = true;
+            return;
+        }
+        switch (state) {
+            case STATION -> atStation(client);
+            case LOAD -> load(client);
+            case COOK -> cook(client);
+            case UNLOAD -> unload(client);
+            case LEAVE -> leave(client);
+            default -> { }
         }
     }
 
-    private int findSlotWithItem(FurnaceMenu handler, String itemId) {
-        // Search Player Inventory Slots (3 to 38)
-        for (int i = 3; i < handler.slots.size(); i++) {
-            ItemStack s = handler.getSlot(i).getItem();
-            if (!s.isEmpty()) {
-                String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
-                if (ItemQuery.matches(id, itemId)) {
-                    return i;
+    private void atStation(Minecraft client) {
+        station.tick(client);
+        if (station.done()) {
+            if (station.failed()) {
+                log.addAll(station.drain());
+                String why = station.code().equals("FAILURE_NO_FURNACE")
+                        ? station.why() + " A furnace takes 8 cobblestone." : station.why();
+                finish(station.code(), why);
+            }
+            return;
+        }
+        if (station.ready()) {
+            log.addAll(station.drain());
+            state = State.LOAD;
+        }
+    }
+
+    // --- putting it in --------------------------------------------------------------------
+
+    private void load(Minecraft client) {
+        if (!(client.player.containerMenu instanceof FurnaceMenu menu)) {
+            stopWith(client, "FAILURE_NOT_OPENED", "the furnace closed before anything went in.");
+            return;
+        }
+        ItemStack out = menu.getSlot(OUTPUT).getItem();
+        if (!out.isEmpty()) {
+            // what an earlier smelt left behind blocks this one's output
+            found += out.getCount();
+            foundItem = Hands.id(out);
+            quickMove(client, menu, OUTPUT);
+            wait = SETTLE_TICKS;
+            return;
+        }
+        ItemStack in = menu.getSlot(INPUT).getItem();
+        if (!in.isEmpty() && !Hands.id(in).equals(input)) {
+            stopWith(client, "FAILURE_FURNACE_BUSY", station.describe() + " is smelting " + in.getCount() + " "
+                    + Hands.id(in) + "; wait for it, or use another furnace.");
+            return;
+        }
+        ItemStack burning = menu.getSlot(FUEL).getItem();
+        if (!burning.isEmpty() && !Hands.id(burning).equals(fuel)) {
+            int covers = client.level.fuelValues().burnDuration(burning) * burning.getCount() / SMELT_TICKS;
+            if (covers < wanted) {
+                stopWith(client, "FAILURE_FURNACE_BUSY", "the fuel slot of " + station.describe() + " holds "
+                        + burning.getCount() + " " + Hands.id(burning) + ", which burns for only " + covers + ".");
+                return;
+            }
+            fuelWanted = 0;
+        }
+        putIn = insert(client, menu, input, wanted, INPUT);
+        if (fuelWanted > 0) {
+            fuelPutIn = insert(client, menu, fuel, fuelWanted, FUEL);
+        }
+        if (putIn <= 0) {
+            stopWith(client, "FAILURE_NOT_LOADED", input + " would not go into the furnace.");
+            return;
+        }
+        log.add("put " + putIn + " " + input + (fuelPutIn > 0 ? " and " + fuelPutIn + " " + fuel : "") + " in "
+                + station.describe());
+        sinceProgress = 0;
+        wait = TAKE_EVERY;
+        state = State.COOK;
+    }
+
+    /** Exactly {@code n} of {@code id} from her slots into {@code into}; returns how many went in. */
+    private int insert(Minecraft client, AbstractContainerMenu menu, String id, int n, int into) {
+        int moved = 0;
+        for (int slot = PLAYER_FIRST; slot < PLAYER_END && moved < n; slot++) {
+            ItemStack s = menu.getSlot(slot).getItem();
+            if (s.isEmpty() || !Hands.id(s).equals(id)) {
+                continue;
+            }
+            int take = Math.min(s.getCount(), n - moved);
+            int roomBefore = menu.getSlot(into).getItem().getCount();
+            click(client, menu, slot, 0);
+            if (take == s.getCount()) {
+                click(client, menu, into, 0);
+            } else {
+                for (int i = 0; i < take; i++) {
+                    click(client, menu, into, 1);
                 }
             }
+            if (!menu.getCarried().isEmpty()) {
+                click(client, menu, slot, 0);
+            }
+            moved += menu.getSlot(into).getItem().getCount() - roomBefore;
         }
-        return -1;
+        return moved;
+    }
+
+    // --- waiting for it -------------------------------------------------------------------
+
+    private void cook(Minecraft client) {
+        if (!(client.player.containerMenu instanceof FurnaceMenu menu)) {
+            stopWith(client, "FAILURE_NOT_OPENED", "the furnace closed while smelting.");
+            return;
+        }
+        ItemStack out = menu.getSlot(OUTPUT).getItem();
+        if (!out.isEmpty()) {
+            product = Hands.id(out);
+            int n = out.getCount();
+            quickMove(client, menu, OUTPUT);
+            produced += n;
+            sinceProgress = 0;
+        }
+        if (produced >= putIn) {
+            state = State.UNLOAD;
+            return;
+        }
+        if (sinceProgress > STALL_TICKS) {
+            result = "FAILURE_STALLED";
+            message = "the furnace stopped with " + (putIn - produced) + " " + input + " still in it"
+                    + (menu.isLit() ? "." : ": it ran out of fuel.");
+            state = State.UNLOAD;
+            return;
+        }
+        wait = TAKE_EVERY;
+    }
+
+    // --- taking back what is left ---------------------------------------------------------
+
+    private void unload(Minecraft client) {
+        if (client.player.containerMenu instanceof FurnaceMenu menu) {
+            ItemStack in = menu.getSlot(INPUT).getItem();
+            int back = Math.min(in.getCount(), Math.max(0, putIn - produced));
+            if (back > 0 && Hands.id(in).equals(input)) {
+                takeOut(client, menu, INPUT, back);
+                log.add("took back " + back + " " + input);
+            }
+            ItemStack f = menu.getSlot(FUEL).getItem();
+            int unused = Math.min(f.getCount(), fuelPutIn);
+            if (unused > 0 && Hands.id(f).equals(fuel)) {
+                takeOut(client, menu, FUEL, unused);
+                fuelPutIn -= unused;
+            }
+        }
+        client.player.closeContainer();
+        station.leave();
+        state = State.LEAVE;
+    }
+
+    /** {@code n} items out of a furnace slot into her inventory, the rest left where it was. */
+    private void takeOut(Minecraft client, AbstractContainerMenu menu, int from, int n) {
+        if (n >= menu.getSlot(from).getItem().getCount()) {
+            quickMove(client, menu, from);
+            return;
+        }
+        click(client, menu, from, 0);
+        int keep = menu.getCarried().getCount() - n;
+        for (int i = 0; i < keep; i++) {
+            click(client, menu, from, 1);
+        }
+        for (int slot = PLAYER_FIRST; slot < PLAYER_END && !menu.getCarried().isEmpty(); slot++) {
+            ItemStack s = menu.getSlot(slot).getItem();
+            if (s.isEmpty() || ItemStack.isSameItemSameComponents(s, menu.getCarried())
+                    && s.getCount() < s.getMaxStackSize()) {
+                click(client, menu, slot, 0);
+            }
+        }
+    }
+
+    private void leave(Minecraft client) {
+        if (!station.done()) {
+            station.tick(client);
+            if (!station.done()) {
+                return;
+            }
+        }
+        log.addAll(station.drain());
+        String extra = found > 0 ? " (and took out " + found + " " + foundItem + " that was already there)" : "";
+        String text = "smelted " + produced + " " + input + (product.isEmpty() ? "" : " into " + produced + " "
+                + product) + (fuelPutIn > 0 ? " using " + fuelPutIn + " " + fuel : "") + " at " + station.describe()
+                + extra;
+        if (!message.isEmpty()) {
+            finish(result, message + (produced > 0 ? " So far: " + text + "." : ""));
+            return;
+        }
+        if (produced <= 0) {
+            finish("FAILURE_STALLED", "nothing came out of " + station.describe() + ".");
+            return;
+        }
+        finish("SUCCESS", text + (capped.isEmpty() ? "." : "; " + capped + "."));
+    }
+
+    // --- clicks -------------------------------------------------------------------------------
+
+    private static void click(Minecraft client, AbstractContainerMenu menu, int slot, int button) {
+        client.gameMode.handleContainerInput(menu.containerId, slot, button, ContainerInput.PICKUP, client.player);
+    }
+
+    private static void quickMove(Minecraft client, AbstractContainerMenu menu, int slot) {
+        client.gameMode.handleContainerInput(menu.containerId, slot, 0, ContainerInput.QUICK_MOVE, client.player);
+    }
+
+    private void stopWith(Minecraft client, String code, String why) {
+        result = code;
+        message = why;
+        state = State.UNLOAD;
+        if (!(client.player.containerMenu instanceof FurnaceMenu)) {
+            client.player.closeContainer();
+            station.leave();
+            state = State.LEAVE;
+        }
+    }
+
+    private void finish(String code, String why) {
+        result = code;
+        message = why;
+        state = State.FINISHED;
+        LOGGER.info("smelt " + input + ": " + code + " " + why);
     }
 
     @Override
     public void stop(Minecraft client) {
-        finished = true;
+        if (station != null && !station.done()) {
+            station.stop(client);
+            log.addAll(station.drain());
+        }
+        if (state != State.FINISHED) {
+            if (client.player != null) {
+                client.player.closeContainer();
+            }
+            result = "INTERRUPTED";
+            message = "stopped while smelting " + input + (produced > 0 ? " after " + produced : "")
+                    + (putIn > produced ? "; " + (putIn - produced) + " are still in the furnace" : "") + ".";
+            state = State.FINISHED;
+        }
     }
 
     @Override
     public boolean isFinished() {
-        return finished;
-    }
-
-    @Override
-    public JsonObject getFeedback() {
-        JsonObject json = new JsonObject();
-        json.addProperty("input", inputItem);
-        json.addProperty("fuel", fuelItem);
-        json.addProperty("message", "Smelting setup finished");
-        return json;
+        return state == State.FINISHED;
     }
 
     @Override
     public String getResult() {
         return result;
+    }
+
+    @Override
+    public String message() {
+        return message;
+    }
+
+    @Override
+    public List<String> log() {
+        return log;
+    }
+
+    @Override
+    public String describeProgress() {
+        String at = station != null && !station.done() && state == State.STATION ? " (" + station.progress() + ")"
+                : "";
+        return "smelting " + wanted + " " + input + ", " + produced + " done" + at;
+    }
+
+    @Override
+    public JsonObject getFeedback() {
+        JsonObject json = new JsonObject();
+        json.addProperty("message", message);
+        json.addProperty("item", input);
+        json.addProperty("smelted", produced);
+        json.addProperty("product", product);
+        json.addProperty("fuel", fuel);
+        json.addProperty("fuel_used", fuelPutIn);
+        return json;
     }
 }

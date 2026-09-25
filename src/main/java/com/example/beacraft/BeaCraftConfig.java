@@ -30,24 +30,28 @@ public final class BeaCraftConfig {
     public static final boolean DEFAULT_BARITONE_DEBUG_RENDER = false;
     // a player cannot click on thin air; servers with an anticheat kick for it
     public static final boolean DEFAULT_ALLOW_AIR_PLACE = false;
+    // a table or furnace she sets down to work at goes back in her pocket afterwards
+    public static final boolean DEFAULT_PICK_UP_PLACED_TABLE = true;
 
     // what the skills read; the defaults until load() has run
     private static volatile BeaCraftConfig current = new BeaCraftConfig(DEFAULT_HOST, DEFAULT_PORT,
-            DEFAULT_BARITONE_MODE, DEFAULT_BARITONE_DEBUG_RENDER, DEFAULT_ALLOW_AIR_PLACE);
+            DEFAULT_BARITONE_MODE, DEFAULT_BARITONE_DEBUG_RENDER, DEFAULT_ALLOW_AIR_PLACE, DEFAULT_PICK_UP_PLACED_TABLE);
 
     private final String host;
     private final int port;
     private final String baritoneMode;
     private final boolean baritoneDebugRender;
     private final boolean allowAirPlace;
+    private final boolean pickUpPlacedTable;
 
     private BeaCraftConfig(String host, int port, String baritoneMode, boolean baritoneDebugRender,
-            boolean allowAirPlace) {
+            boolean allowAirPlace, boolean pickUpPlacedTable) {
         this.host = host;
         this.port = port;
         this.baritoneMode = baritoneMode;
         this.baritoneDebugRender = baritoneDebugRender;
         this.allowAirPlace = allowAirPlace;
+        this.pickUpPlacedTable = pickUpPlacedTable;
     }
 
     /** The configuration the mod started with. */
@@ -58,6 +62,11 @@ public final class BeaCraftConfig {
     /** May a block go where nothing holds it up, as if clicked on thin air. */
     public boolean allowAirPlace() {
         return allowAirPlace;
+    }
+
+    /** Does a crafting table or furnace she had to set down go back into her inventory when she is done. */
+    public boolean pickUpPlacedTable() {
+        return pickUpPlacedTable;
     }
 
     /** off, plan or full: how much of the walking Baritone is allowed to do. */
@@ -85,6 +94,7 @@ public final class BeaCraftConfig {
         String baritoneMode = DEFAULT_BARITONE_MODE;
         boolean baritoneDebugRender = DEFAULT_BARITONE_DEBUG_RENDER;
         boolean allowAirPlace = DEFAULT_ALLOW_AIR_PLACE;
+        boolean pickUpPlacedTable = DEFAULT_PICK_UP_PLACED_TABLE;
 
         if (Files.exists(path)) {
             try {
@@ -105,30 +115,34 @@ public final class BeaCraftConfig {
                     if (json.has("allowAirPlace")) {
                         allowAirPlace = json.get("allowAirPlace").getAsBoolean();
                     }
+                    if (json.has("pickUpPlacedTable")) {
+                        pickUpPlacedTable = json.get("pickUpPlacedTable").getAsBoolean();
+                    }
                 }
             } catch (Exception e) {
                 LOGGER.error("Could not read " + path + ", falling back to defaults.", e);
             }
         } else {
-            write(path, host, port, baritoneMode, baritoneDebugRender, allowAirPlace);
+            write(path, host, port, baritoneMode, baritoneDebugRender, allowAirPlace, pickUpPlacedTable);
         }
 
         // the property still wins: it is how you run two clients on one machine
         host = System.getProperty("beacraft.host", host);
         port = Integer.getInteger("beacraft.port", port);
 
-        current = new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender, allowAirPlace);
+        current = new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender, allowAirPlace, pickUpPlacedTable);
         return current;
     }
 
     private static void write(Path path, String host, int port, String baritoneMode,
-            boolean baritoneDebugRender, boolean allowAirPlace) {
+            boolean baritoneDebugRender, boolean allowAirPlace, boolean pickUpPlacedTable) {
         JsonObject json = new JsonObject();
         json.addProperty("host", host);
         json.addProperty("port", port);
         json.addProperty("baritoneMode", baritoneMode);
         json.addProperty("baritoneDebugRender", baritoneDebugRender);
         json.addProperty("allowAirPlace", allowAirPlace);
+        json.addProperty("pickUpPlacedTable", pickUpPlacedTable);
         try {
             Files.createDirectories(path.getParent());
             Files.writeString(path, GSON.toJson(json));

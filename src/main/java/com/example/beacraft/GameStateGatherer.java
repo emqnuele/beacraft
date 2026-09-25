@@ -115,8 +115,9 @@ public class GameStateGatherer {
         }
         craftingContext.add("craftable_2x2", c2x2);
 
-        // 3x3 Crafting (Only if Crafting Table is open)
-        if (client.player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu) {
+        boolean tableOpen = client.player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu;
+        // craft_item walks to a table within 16 or sets down the one she carries, so those count too
+        if (tableOpen || carriesTable(p) || tableWithin(lastResources, 16)) {
             List<RecipeCalculator.CraftableResult> craftable3x3 = RecipeCalculator.getCraftableItems(client, 3, 3);
             JsonArray c3x3 = new JsonArray();
             for (var r : craftable3x3) {
@@ -126,10 +127,8 @@ public class GameStateGatherer {
                 c3x3.add(o);
             }
             craftingContext.add("craftable_3x3", c3x3);
-            craftingContext.addProperty("screen_open", "crafting_table");
-        } else {
-            craftingContext.addProperty("screen_open", "none");
         }
+        craftingContext.addProperty("screen_open", tableOpen ? "crafting_table" : "none");
 
         inv.add("context", craftingContext);
 
@@ -287,6 +286,18 @@ public class GameStateGatherer {
             return id;
         }
         return null;
+    }
+
+    private static boolean carriesTable(Player p) {
+        return com.example.beacraft.utils.Inventories.counts(p.getInventory()).containsKey("crafting_table");
+    }
+
+    private static boolean tableWithin(JsonObject resources, double blocks) {
+        if (!resources.has("crafting_table")) {
+            return false;
+        }
+        JsonObject nearest = resources.getAsJsonObject("crafting_table").getAsJsonObject("nearest");
+        return nearest != null && nearest.has("distance") && nearest.get("distance").getAsDouble() <= blocks;
     }
 
     private static JsonObject resources(Minecraft client, Player p) {

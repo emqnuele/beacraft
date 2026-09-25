@@ -74,4 +74,30 @@ class StandingSpotsTest {
         assertEquals(List.of(new BlockPos(0, 1, 0)),
                 StandingSpots.within(ceiling, world, StandingSpots.BOX_REACH, new BlockPos(5, 1, 5)));
     }
+
+    @Test
+    @DisplayName("a table is set down beside her on her own level, never where she stands")
+    void setDownBeside() {
+        FakeWorld world = FakeWorld.flatGroundAt(0);
+        BlockPos feet = new BlockPos(0, 1, 0);
+        List<BlockPos> spots = StandingSpots.setDownSpots(feet, world);
+        assertEquals(1, spots.get(0).getY());
+        assertEquals(1.0, spots.get(0).distSqr(feet), 1e-9, "the nearest cell first: " + spots.get(0));
+        assertFalse(spots.contains(feet));
+        assertFalse(spots.contains(feet.above()));
+        // nothing to stand it on one level up, and the ground itself is not open
+        assertTrue(spots.stream().allMatch(p -> p.getY() == 1), spots.toString());
+    }
+
+    @Test
+    @DisplayName("in a one-wide tunnel the only open cells are ahead and behind")
+    void setDownInATunnel() {
+        FakeWorld world = FakeWorld.flatGroundAt(0);
+        world.box(FakeWorld.Kind.SOLID, -3, 1, -3, 3, 3, 3);
+        world.box(FakeWorld.Kind.AIR, -3, 1, 0, 3, 2, 0);
+        List<BlockPos> spots = StandingSpots.setDownSpots(new BlockPos(0, 1, 0), world);
+        assertEquals(java.util.Set.of(new BlockPos(-1, 1, 0), new BlockPos(1, 1, 0), new BlockPos(-2, 1, 0),
+                new BlockPos(2, 1, 0)), java.util.Set.copyOf(spots));
+        assertEquals(1.0, spots.get(0).distSqr(new BlockPos(0, 1, 0)), 1e-9);
+    }
 }

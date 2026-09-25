@@ -71,3 +71,18 @@ class World:
 
     def placed(self, cells: Iterable[Cell], block: str) -> int:
         return sum(1 for c in cells if self.is_block(c, block))
+
+    def contents(self, cell: Cell) -> dict[str, int]:
+        """What a chest or furnace holds, by item, asked of the server."""
+        x, y, z = cell
+        out: dict[str, int] = {}
+        for n, item in re.findall(r'count:\s*(\d+),\s*Slot:\s*\d+b,\s*id:\s*"minecraft:([a-z0-9_]+)"',
+                                  self.cmd(f"data get block {x} {y} {z} Items")):
+            out[item] = out.get(item, 0) + int(n)
+        return out
+
+    def find(self, block: str, center: Cell, r: int = 2, dy: int = 1) -> list[Cell]:
+        """Every cell of `block` in a box around `center`: what she left standing."""
+        cx, cy, cz = center
+        return [(x, y, z) for x in range(cx - r, cx + r + 1) for y in range(cy - dy, cy + dy + 1)
+                for z in range(cz - r, cz + r + 1) if self.is_block((x, y, z), block)]

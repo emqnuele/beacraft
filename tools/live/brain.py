@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import os
 import sys
 import time
@@ -132,7 +133,34 @@ async def r_tower(c: MinecraftClient, w: World) -> tuple[str, bool]:
     return f"{right}/{len(cells)} right in {seconds:.0f}s; wrong={wrong[:6]}; said={said!r}", ok
 
 
-SCENARIOS = {"R-A": r_a, "R-B": r_b, "R-house": r_house, "R-tower": r_tower}
+async def _call(registry, tool: str, **args):
+    out = registry.get(tool).handler(**args)
+    return await out if inspect.isawaitable(out) else out
+
+
+async def r_craft(c: MinecraftClient, w: World) -> tuple[str, bool]:
+    """Logs to a wooden pickaxe through the body's own tools: the plan, a failure that carries it, the chain."""
+    w.give("oak_log", 1)
+    await asyncio.sleep(2.5)
+    registry = build_minecraft_tools(c, Notebook())
+    plan = await _call(registry, "crafting_plan", item="wooden_pickaxe")
+    failed = await _call(registry, "craft_item", item="wooden_pickaxe", count=1)
+    w.give("oak_log", 2)
+    await asyncio.sleep(2.5)
+    said = []
+    for item, n in (("oak_planks", 12), ("crafting_table", 1), ("stick", 4), ("wooden_pickaxe", 1)):
+        said.append(str(await _call(registry, "craft_item", item=item, count=n)))
+        await asyncio.sleep(1.2)
+    got, table = w.count("wooden_pickaxe"), w.count("crafting_table")
+    ok = (plan.startswith("missing: 1 oak_log") and failed.startswith("FAILURE_")
+          and "\ncrafting_plan:\n" in failed and all(x.startswith("SUCCESS") for x in said)
+          and got == 1 and table == 1)
+    return (f"plan={plan.splitlines()[0]!r}; failed={failed.splitlines()[0]!r} (+plan: "
+            f"{'crafting_plan:' in failed}); chain={[x.split(':')[0] for x in said]}; "
+            f"last={said[-1]!r}; pickaxe={got} table={table}"), ok
+
+
+SCENARIOS = {"R-A": r_a, "R-B": r_b, "R-house": r_house, "R-tower": r_tower, "R-craft": r_craft}
 
 
 async def main() -> None:

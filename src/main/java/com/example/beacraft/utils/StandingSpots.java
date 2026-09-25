@@ -111,6 +111,33 @@ public final class StandingSpots {
         return out;
     }
 
+    /**
+     * Cells beside her to set a crafting table or a furnace down in, nearest
+     * first: open, dry, on solid ground, never the two cells her body fills.
+     */
+    public static List<BlockPos> setDownSpots(BlockPos feet, WorldOracle world) {
+        List<BlockPos> out = new ArrayList<>();
+        for (int dy : new int[] { 0, -1, 1 }) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dz == 0) {
+                        continue;
+                    }
+                    BlockPos cell = feet.offset(dx, dy, dz);
+                    if (world.isPassable(cell) && !world.isWater(cell) && !world.isHazard(cell)
+                            && world.isSolid(cell.below())) {
+                        out.add(cell);
+                    }
+                }
+            }
+        }
+        // her own level first: a step up or down is still in reach, but it is the second choice
+        out.sort(Comparator.comparingInt((BlockPos p) -> p.getY() == feet.getY() ? 0 : 1)
+                .thenComparingDouble(p -> p.distSqr(feet))
+                .thenComparing(BlockPos::asLong));
+        return out;
+    }
+
     /** A block with open air (or water) on at least one side: one she can get at without digging. */
     public static boolean exposed(BlockPos pos, WorldOracle world) {
         return world.isPassable(pos.above()) || world.isPassable(pos.below())

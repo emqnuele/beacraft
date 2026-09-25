@@ -445,20 +445,25 @@ def e9b(c: Ctx, row: Row) -> None:
 # --- crafting ----------------------------------------------------------------
 
 @scenario("E10", "craft", "planks -> table -> sticks -> wooden_pickaxe, no table placed",
-          "all four SUCCESS, the pickaxe is carried")
+          "all four SUCCESS, the pickaxe is carried, the table set down is back in her pocket")
 def e10(c: Ctx, row: Row) -> None:
     c.w.give("oak_log", 5)
     c.fresh()
     said = []
+    last = None
     t0 = time.time()
+    # quantity is the old meaning, crafts: 5 logs make 20 planks
     for item, n in (("oak_planks", 5), ("crafting_table", 1), ("stick", 1), ("wooden_pickaxe", 1)):
-        p, _ = c.run("craft_item", timeout=30.0, item=item, quantity=n)
-        said.append(f"{item}={result_of(p) or 'none'}")
+        last, _ = c.run("craft_item", timeout=40.0, item=item, quantity=n)
+        said.append(f"{item}={result_of(last) or 'none'}")
         c.fresh()
     row.seconds = time.time() - t0
     got = c.w.count("wooden_pickaxe")
-    row.said, row.world = ", ".join(said), f"pickaxe={got}"
-    row.ok = got == 1 and all(s.endswith("=SUCCESS") for s in said)
+    table = c.w.count("crafting_table")
+    left = c.w.find("crafting_table", (0, FEET, 0))
+    row.said = ", ".join(said) + " | " + text_of(last)
+    row.world = f"pickaxe={got} table_carried={table} tables_standing={len(left)}"
+    row.ok = got == 1 and table == 1 and not left and all(s.endswith("=SUCCESS") for s in said)
 
 
 @scenario("E10b", "craft", "wooden_pickaxe with a near table and a far one",
@@ -469,10 +474,11 @@ def e10b(c: Ctx, row: Row) -> None:
     c.w.give("oak_planks", 3)
     c.w.give("stick", 2)
     c.fresh()
-    p, row.seconds = c.run("craft_item", timeout=30.0, item="wooden_pickaxe", quantity=1)
+    p, row.seconds = c.run("craft_item", timeout=40.0, item="wooden_pickaxe", count=1)
     got = c.w.count("wooden_pickaxe")
-    row.said, row.world = text_of(p), f"pickaxe={got}"
-    row.ok = succeeded(p) and got == 1
+    said = text_of(p)
+    row.said, row.world = said, f"pickaxe={got}"
+    row.ok = succeeded(p) and got == 1 and "(2, -57, 0)" in said
 
 
 @scenario("E-slab", "craft", "3 oak_planks, no table: is oak_slab offered as 2x2?",
@@ -482,10 +488,192 @@ def e_slab(c: Ctx, row: Row) -> None:
     state = c.fresh()
     ctx = ((state.get("inventory") or {}).get("context") or {})
     names = [str(i.get("item", "")).split(":")[-1] for i in ctx.get("craftable_2x2") or []]
-    p, row.seconds = c.run("craft_item", timeout=15.0, item="oak_slab", quantity=1)
+    p, row.seconds = c.run("craft_item", timeout=15.0, item="oak_slab", count=1)
     row.said = f"craftable_2x2={names} craft: {text_of(p)}"
     row.world = f"slab={c.w.count('oak_slab')}"
-    row.ok = "oak_slab" not in names
+    row.ok = "oak_slab" not in names and result_of(p) == "FAILURE_NO_TABLE" and c.w.count("oak_slab") == 0
+
+
+@scenario("E-count", "craft", "craft_item stick count=5 with 4 oak_planks",
+          "count is items: two crafts, 8 sticks, all four planks used")
+def e_count(c: Ctx, row: Row) -> None:
+    c.w.give("oak_planks", 4)
+    c.fresh()
+    p, row.seconds = c.run("craft_item", timeout=30.0, item="stick", count=5)
+    sticks, planks = c.w.count("stick"), c.w.count("oak_planks")
+    row.said, row.world = text_of(p), f"stick={sticks} planks={planks}"
+    row.ok = succeeded(p) and sticks == 8 and planks == 0
+
+
+@scenario("E-short", "craft", "wooden_pickaxe with 1 plank, 2 sticks and a table in the pocket",
+          "FAILURE_MISSING_INGREDIENTS naming planks and how many; nothing set down")
+def e_short(c: Ctx, row: Row) -> None:
+    c.w.give("oak_planks", 1)
+    c.w.give("stick", 2)
+    c.w.give("crafting_table", 1)
+    c.fresh()
+    p, row.seconds = c.run("craft_item", timeout=30.0, item="wooden_pickaxe", count=1)
+    said = text_of(p)
+    left = c.w.find("crafting_table", (0, FEET, 0))
+    row.said, row.world = said, f"table_carried={c.w.count('crafting_table')} standing={len(left)}"
+    row.ok = result_of(p) == "FAILURE_MISSING_INGREDIENTS" and "short of 2 planks (you have 1)" in said and not left
+
+
+@scenario("E-walk", "craft", "wooden_pickaxe with the only table 12 blocks away",
+          "walks to it and crafts")
+def e_walk(c: Ctx, row: Row) -> None:
+    c.w.set_block((12, FEET, 0), "crafting_table")
+    c.w.give("oak_planks", 3)
+    c.w.give("stick", 2)
+    c.fresh()
+    p, row.seconds = c.run("craft_item", timeout=40.0, item="wooden_pickaxe", count=1)
+    got = c.w.count("wooden_pickaxe")
+    row.said, row.world = text_of(p), f"pickaxe={got}"
+    row.ok = succeeded(p) and got == 1
+
+
+@scenario("E-notable", "craft", "wooden_pickaxe with the ingredients, no table near or carried",
+          "FAILURE_NO_TABLE saying a table takes 4 planks")
+def e_notable(c: Ctx, row: Row) -> None:
+    c.w.give("oak_planks", 3)
+    c.w.give("stick", 2)
+    c.fresh()
+    p, row.seconds = c.run("craft_item", timeout=20.0, item="wooden_pickaxe", count=1)
+    said = text_of(p)
+    row.said, row.world = said, f"pickaxe={c.w.count('wooden_pickaxe')}"
+    row.ok = result_of(p) == "FAILURE_NO_TABLE" and "4 planks" in said
+
+
+@scenario("E-locked", "craft", "wooden_pickaxe whose recipe she has not unlocked",
+          "FAILURE_NO_RECIPE that says how recipes unlock")
+def e_locked(c: Ctx, row: Row) -> None:
+    c.w.give("oak_planks", 3)
+    c.w.give("stick", 2)
+    c.w.cmd(f"recipe take {c.w.player} minecraft:wooden_pickaxe")
+    try:
+        c.fresh()
+        p, row.seconds = c.run("craft_item", timeout=20.0, item="wooden_pickaxe", count=1)
+    finally:
+        c.w.cmd(f"recipe give {c.w.player} minecraft:wooden_pickaxe")
+    said = text_of(p)
+    row.said, row.world = said, f"pickaxe={c.w.count('wooden_pickaxe')}"
+    row.ok = result_of(p) == "FAILURE_NO_RECIPE" and "unlock" in said
+
+
+# --- smelting ----------------------------------------------------------------
+
+@scenario("S-smelt", "smelt", "smelt 3 raw_iron with coal, the furnace only in the pocket",
+          "3 iron_ingot, the furnace set down and picked back up")
+def s_smelt(c: Ctx, row: Row) -> None:
+    c.w.give("raw_iron", 3)
+    c.w.give("coal", 2)
+    c.w.give("furnace", 1)
+    c.w.give("wooden_pickaxe", 1)
+    c.fresh()
+    p, row.seconds = c.run("smelt_item", timeout=160.0, item="raw_iron", count=3)
+    got = {i: c.w.count(i) for i in ("iron_ingot", "raw_iron", "coal", "furnace")}
+    left = c.w.find("furnace", (0, FEET, 0))
+    row.said = text_of(p)
+    row.world = " ".join(f"{k}={v}" for k, v in got.items()) + f" standing={len(left)}"
+    row.ok = succeeded(p) and got == {"iron_ingot": 3, "raw_iron": 0, "coal": 1, "furnace": 1} and not left
+
+
+@scenario("S-fuel", "smelt", "smelt 1 raw_iron at a furnace 4 away, carrying coal and planks",
+          "one plank burns, not a coal; the rest comes back")
+def s_fuel(c: Ctx, row: Row) -> None:
+    c.w.set_block((4, FEET, 0), "furnace")
+    c.w.give("raw_iron", 1)
+    c.w.give("coal", 2)
+    c.w.give("oak_planks", 3)
+    c.fresh()
+    p, row.seconds = c.run("smelt_item", timeout=60.0, item="raw_iron", count=1)
+    got = {i: c.w.count(i) for i in ("iron_ingot", "coal", "oak_planks")}
+    inside = c.w.contents((4, FEET, 0))
+    row.said = text_of(p)
+    row.world = " ".join(f"{k}={v}" for k, v in got.items()) + f" furnace={inside}"
+    row.ok = succeeded(p) and got == {"iron_ingot": 1, "coal": 2, "oak_planks": 2} and not inside
+
+
+@scenario("S-busy-furnace", "smelt", "smelt raw_iron at a furnace already smelting raw_gold",
+          "FAILURE_FURNACE_BUSY; the gold stays, her iron stays with her")
+def s_busy_furnace(c: Ctx, row: Row) -> None:
+    c.w.set_block((3, FEET, 0), 'furnace{Items:[{Slot:0b,id:"minecraft:raw_gold",count:3}]}')
+    c.w.give("raw_iron", 2)
+    c.w.give("coal", 1)
+    c.fresh()
+    p, row.seconds = c.run("smelt_item", timeout=40.0, item="raw_iron", count=2)
+    inside = c.w.contents((3, FEET, 0))
+    row.said = text_of(p)
+    row.world = f"furnace={inside} raw_iron={c.w.count('raw_iron')}"
+    row.ok = result_of(p) == "FAILURE_FURNACE_BUSY" and inside == {"raw_gold": 3} and c.w.count("raw_iron") == 2
+
+
+@scenario("S-nofuel", "smelt", "smelt raw_iron carrying nothing that burns",
+          "FAILURE_NO_FUEL before walking anywhere")
+def s_nofuel(c: Ctx, row: Row) -> None:
+    c.w.set_block((4, FEET, 0), "furnace")
+    c.w.give("raw_iron", 2)
+    c.fresh()
+    p, row.seconds = c.run("smelt_item", timeout=20.0, item="raw_iron", count=2)
+    row.said, row.world = text_of(p), f"raw_iron={c.w.count('raw_iron')}"
+    row.ok = result_of(p) == "FAILURE_NO_FUEL" and row.seconds < 3
+
+
+# --- chests ------------------------------------------------------------------
+
+CHEST = (6, FEET, 2)
+
+
+@scenario("C-store", "chest", "store_item cobblestone count=5 with 10 carried, chest 6 away",
+          "exactly 5 in the chest, 5 still carried, the screen closed")
+def c_store(c: Ctx, row: Row) -> None:
+    c.w.set_block(CHEST, "chest")
+    c.w.give("cobblestone", 10)
+    c.w.give("stone_pickaxe", 1)
+    c.fresh()
+    p, row.seconds = c.run("store_item", timeout=40.0, item="cobblestone", count=5)
+    inside = c.w.contents(CHEST)
+    gui = bool((c.fresh().get("gui_state") or {}).get("is_open"))
+    row.said = text_of(p)
+    row.world = f"chest={inside} carried={c.w.count('cobblestone')} pickaxe={c.w.count('stone_pickaxe')} gui={gui}"
+    row.ok = succeeded(p) and inside == {"cobblestone": 5} and c.w.count("cobblestone") == 5 and not gui
+
+
+@scenario("C-retrieve", "chest", "retrieve_item iron_ingot count=4 from a chest with 12 and some dirt",
+          "4 taken, 8 left, the dirt untouched")
+def c_retrieve(c: Ctx, row: Row) -> None:
+    c.w.set_block(CHEST, 'chest{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:10},'
+                  '{Slot:1b,id:"minecraft:dirt",count:3},{Slot:5b,id:"minecraft:iron_ingot",count:2}]}')
+    c.fresh()
+    p, row.seconds = c.run("retrieve_item", timeout=40.0, item="iron_ingot", count=4)
+    inside = c.w.contents(CHEST)
+    row.said = text_of(p)
+    row.world = f"chest={inside} carried={c.w.count('iron_ingot')}"
+    row.ok = succeeded(p) and inside == {"iron_ingot": 8, "dirt": 3} and c.w.count("iron_ingot") == 4
+
+
+@scenario("C-view", "chest", "view_container on a barrel 6 away",
+          "SUCCESS listing what it holds, nothing moved")
+def c_view(c: Ctx, row: Row) -> None:
+    c.w.set_block(CHEST, 'barrel{Items:[{Slot:3b,id:"minecraft:bread",count:7},'
+                  '{Slot:4b,id:"minecraft:dirt",count:3}]}')
+    c.fresh()
+    p, row.seconds = c.run("view_container", timeout=40.0)
+    said = text_of(p)
+    inside = c.w.contents(CHEST)
+    row.said, row.world = said, f"barrel={inside}"
+    row.ok = (succeeded(p) and "the barrel at (6, -57, 2)" in said and "7 bread" in said and "3 dirt" in said
+              and inside == {"bread": 7, "dirt": 3})
+
+
+@scenario("C-none", "chest", "store_item with no chest within 32 blocks",
+          "FAILURE_NO_CONTAINER, nothing thrown away")
+def c_none(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 4)
+    c.fresh()
+    p, row.seconds = c.run("store_item", timeout=20.0, item="cobblestone")
+    row.said, row.world = text_of(p), f"carried={c.w.count('cobblestone')}"
+    row.ok = result_of(p) == "FAILURE_NO_CONTAINER" and c.w.count("cobblestone") == 4
 
 
 # --- the protocol ------------------------------------------------------------

@@ -30,7 +30,7 @@ public class ActionManager {
             "find_block", "pillar_up", "mine_down", "bridge", "craft_item", "use_block",
             "smelt_item", "store_item", "retrieve_item", "equip_item", "discard_item",
             "eat_food", "attack_entity", "check_death_log", "request_screenshot", "chat",
-            "goto_player", "follow_player", "give_item", "pickup_items", "build")));
+            "goto_player", "follow_player", "give_item", "pickup_items", "build", "scan")));
 
     /**
      * Actions that only read, speak or turn the head. They run next to whatever
@@ -38,7 +38,7 @@ public class ActionManager {
      * she was on.
      */
     private static final Set<String> CONCURRENT_ACTIONS = Collections.unmodifiableSet(new LinkedHashSet<>(List.of(
-            "chat", "check_death_log", "request_screenshot", "look_at")));
+            "chat", "check_death_log", "request_screenshot", "look_at", "scan")));
 
     // a glance while the body is busy: long enough to be seen, short enough not to steer the walk
     private static final int SIDE_BUDGET_TICKS = 20;
@@ -268,6 +268,9 @@ public class ActionManager {
             case "look_at":
                 side(action, requestId, new LookSkill(), params);
                 break;
+            case "scan":
+                side(action, requestId, new ScanSkill(), params);
+                break;
             case "check_death_log":
                 answer(action, requestId, "SUCCESS", DeathManager.describeLastDeath(), DeathManager.lastDeathDetails());
                 break;
@@ -462,7 +465,9 @@ public class ActionManager {
             SideTask task = it.next();
             task.skill.tick(client);
             task.ticks++;
-            if (task.skill.isFinished() || (currentSkill != null && task.ticks >= SIDE_BUDGET_TICKS)) {
+            // only a glance is cut short: it turns the head, and the head steers the walk
+            boolean glance = task.action.equals("look_at");
+            if (task.skill.isFinished() || (glance && currentSkill != null && task.ticks >= SIDE_BUDGET_TICKS)) {
                 it.remove();
                 finishSide(task);
             }

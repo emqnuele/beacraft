@@ -25,32 +25,29 @@ help:
 ## setup: scarica e installa un JDK 21 portabile in ./.jdk (solo se assente)
 .PHONY: setup
 setup:
-	@if [ -x "$(JAVA)" ]; then \
-		have=$$( "$(JAVA)" -version 2>&1 | head -1 | sed -E 's/.*"([0-9]+).*/\1/' ); \
-		if [ "$$have" = "$(JAVA_VERSION)" ]; then \
-			echo "JDK gia' presente: $$( "$(JAVA)" -version 2>&1 | head -1 )"; \
-			exit 0; \
-		fi; \
-		echo ">> il JDK locale e' $$have ma serve $(JAVA_VERSION), riscarico..."; \
-		rm -rf "$(JDK_DIR)"; \
+	@# one shell for the whole recipe: macos ships make 3.81, which ignores .ONESHELL
+	@if [ -x "$(JAVA)" ] && [ "$$( "$(JAVA)" -version 2>&1 | head -1 | sed -E 's/.*"([0-9]+).*/\1/' )" = "$(JAVA_VERSION)" ]; then \
+		echo "JDK gia' presente: $$( "$(JAVA)" -version 2>&1 | head -1 )"; \
+	else \
+		if [ -x "$(JAVA)" ]; then echo ">> il JDK locale non e' il $(JAVA_VERSION), riscarico..."; rm -rf "$(JDK_DIR)"; fi; \
+		echo ">> nessun JDK locale, scarico Temurin $(JAVA_VERSION) portabile..."; \
+		os=$$(uname -s); arch=$$(uname -m); \
+		case "$$os" in Darwin) p_os=mac;; Linux) p_os=linux;; *) echo "OS non supportato: $$os"; exit 1;; esac; \
+		case "$$arch" in arm64|aarch64) p_arch=aarch64;; x86_64|amd64) p_arch=x64;; *) echo "arch non supportata: $$arch"; exit 1;; esac; \
+		url="https://api.adoptium.net/v3/binary/latest/$(JAVA_VERSION)/ga/$$p_os/$$p_arch/jdk/hotspot/normal/eclipse"; \
+		mkdir -p "$(JDK_DIR)/tmp"; \
+		echo ">> download: $$url"; \
+		curl -sL -o "$(JDK_DIR)/tmp/jdk.tar.gz" "$$url"; \
+		tar -xzf "$(JDK_DIR)/tmp/jdk.tar.gz" -C "$(JDK_DIR)/tmp"; \
+		home=$$(find "$(JDK_DIR)/tmp" -type d -name Home -path '*Contents*' 2>/dev/null | head -1); \
+		if [ -z "$$home" ]; then home=$$(dirname $$(dirname $$(find "$(JDK_DIR)/tmp" -type f -name java -path '*/bin/*' | head -1))); fi; \
+		rm -rf "$(JDK_DIR)/jdk"; mv "$$(dirname $$(dirname $$home))" "$(JDK_DIR)/jdk" 2>/dev/null || mv "$$home" "$(JDK_DIR)/jdk"; \
+		relhome=$$(find "$(JDK_DIR)/jdk" -type d -name Home -path '*Contents*' | head -1); \
+		[ -z "$$relhome" ] && relhome="$(JDK_DIR)/jdk"; \
+		ln -sfn "$$relhome" "$(JAVA_HOME)"; \
+		rm -rf "$(JDK_DIR)/tmp"; \
+		echo ">> JDK pronto: $$( "$(JAVA)" -version 2>&1 | head -1 )"; \
 	fi
-	@echo ">> nessun JDK locale, scarico Temurin $(JAVA_VERSION) portabile..."
-	@os=$$(uname -s); arch=$$(uname -m); \
-	case "$$os" in Darwin) p_os=mac;; Linux) p_os=linux;; *) echo "OS non supportato: $$os"; exit 1;; esac; \
-	case "$$arch" in arm64|aarch64) p_arch=aarch64;; x86_64|amd64) p_arch=x64;; *) echo "arch non supportata: $$arch"; exit 1;; esac; \
-	url="https://api.adoptium.net/v3/binary/latest/$(JAVA_VERSION)/ga/$$p_os/$$p_arch/jdk/hotspot/normal/eclipse"; \
-	mkdir -p "$(JDK_DIR)/tmp"; \
-	echo ">> download: $$url"; \
-	curl -sL -o "$(JDK_DIR)/tmp/jdk.tar.gz" "$$url"; \
-	tar -xzf "$(JDK_DIR)/tmp/jdk.tar.gz" -C "$(JDK_DIR)/tmp"; \
-	home=$$(find "$(JDK_DIR)/tmp" -type d -name Home -path '*Contents*' 2>/dev/null | head -1); \
-	if [ -z "$$home" ]; then home=$$(dirname $$(dirname $$(find "$(JDK_DIR)/tmp" -type f -name java -path '*/bin/*' | head -1))); fi; \
-	rm -rf "$(JDK_DIR)/jdk"; mv "$$(dirname $$(dirname $$home))" "$(JDK_DIR)/jdk" 2>/dev/null || mv "$$home" "$(JDK_DIR)/jdk"; \
-	relhome=$$(find "$(JDK_DIR)/jdk" -type d -name Home -path '*Contents*' | head -1); \
-	[ -z "$$relhome" ] && relhome="$(JDK_DIR)/jdk"; \
-	ln -sfn "$$relhome" "$(JAVA_HOME)"; \
-	rm -rf "$(JDK_DIR)/tmp"
-	@echo ">> JDK pronto: $$( "$(JAVA)" -version 2>&1 | head -1 )"
 
 ## compile: compila le classi (senza creare il jar)
 .PHONY: compile

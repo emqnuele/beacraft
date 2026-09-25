@@ -136,6 +136,9 @@ public class GameStateGatherer {
         json.add("inventory", inv);
 
         json.add("lidar", captureLidar(client, p));
+        json.add("resources", resources(client, p));
+        json.add("resources_scan", lastScan);
+        json.add("world", captureWorld(client, p));
 
         // Entities
         JsonArray entitiesJson = new JsonArray();
@@ -235,6 +238,121 @@ public class GameStateGatherer {
         json.add("gui_state", guiState);
 
         return gson.toJson(json);
+    }
+
+    // --- what there is to use around her --------------------------------------
+
+    /** Cube radius of the resource scan: 41^3 = 68,921 blocks, under the 70k a packet may cost. */
+    public static final int RESOURCE_RADIUS = 20;
+    // the scan runs on every other packet (every 2 s); the one in between repeats it
+    private static int packets = 0;
+    private static JsonObject lastResources = new JsonObject();
+    private static JsonObject lastScan = new JsonObject();
+
+    private static final java.util.Set<String> PLAIN_KINDS = java.util.Set.of(
+            "stone", "cobblestone", "deepslate", "sand", "red_sand", "gravel", "clay",
+            "crafting_table", "furnace", "chest", "barrel", "ancient_debris");
+
+    /** The name a block is reported under, or null when it is not worth reporting. */
+    static String kindOf(BlockState state) {
+        if (state.isAir()) {
+            return null;
+        }
+        if (!state.getFluidState().isEmpty()) {
+            if (!state.getFluidState().isSource()) {
+                return null; // a river is its sources, not every flowing cell
+            }
+            if (state.getFluidState().is(net.minecraft.tags.FluidTags.WATER)) {
+                return "water";
+            }
+            if (state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
+                return "lava";
+            }
+        }
+        if (state.is(net.minecraft.tags.BlockTags.LOGS)) {
+            return shortName(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+        }
+        if (state.is(net.minecraft.tags.BlockTags.LEAVES)) {
+            return "leaves";
+        }
+        if (state.is(net.minecraft.tags.BlockTags.BEDS)) {
+            return "bed";
+        }
+        if (state.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop) {
+            // only what is ready: a field of sprouts is not food yet
+            return crop.isMaxAge(state) ? shortName(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString()) : null;
+        }
+        String id = shortName(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+        if (id.endsWith("_ore") || PLAIN_KINDS.contains(id)) {
+            return id;
+        }
+        return null;
+    }
+
+    private static JsonObject resources(Minecraft client, Player p) {
+        if (packets++ % 2 != 0) {
+            return lastResources;
+        }
+        var level = client.level;
+        var oracle = new com.example.beacraft.utils.MinecraftWorldOracle(client);
+        long t0 = System.nanoTime();
+        Map<String, com.example.beacraft.utils.ResourceScan.Seen> seen = com.example.beacraft.utils.ResourceScan.scan(
+                p.blockPosition(), RESOURCE_RADIUS, new com.example.beacraft.utils.ResourceScan.Blocks() {
+                    @Override
+                    public String kindAt(BlockPos pos) {
+                        return kindOf(level.getBlockState(pos));
+                    }
+
+                    @Override
+                    public boolean open(BlockPos pos) {
+                        return oracle.isPassable(pos) || oracle.isWater(pos);
+                    }
+                });
+        double ms = (System.nanoTime() - t0) / 1e6;
+        JsonObject out = new JsonObject();
+        for (Map.Entry<String, com.example.beacraft.utils.ResourceScan.Seen> e : seen.entrySet()) {
+            var s = e.getValue();
+            JsonObject kind = new JsonObject();
+            kind.addProperty("count", s.count());
+            kind.add("nearest", at(s.nearest(), s.distance()));
+            if (s.exposed() != null) {
+                kind.add("nearest_exposed", at(s.exposed(), s.exposedDistance()));
+            }
+            out.add(e.getKey(), kind);
+        }
+        lastResources = out;
+        JsonObject scan = new JsonObject();
+        scan.addProperty("radius", RESOURCE_RADIUS);
+        scan.addProperty("ms", Math.round(ms * 10.0) / 10.0);
+        lastScan = scan;
+        return out;
+    }
+
+    private static JsonObject at(BlockPos pos, double distance) {
+        JsonObject o = new JsonObject();
+        o.addProperty("x", pos.getX());
+        o.addProperty("y", pos.getY());
+        o.addProperty("z", pos.getZ());
+        o.addProperty("distance", Math.round(distance * 10.0) / 10.0);
+        return o;
+    }
+
+    /** Time, weather, light: what decides whether hostiles are about. */
+    private static JsonObject captureWorld(Minecraft client, Player p) {
+        var level = client.level;
+        BlockPos feet = p.blockPosition();
+        JsonObject w = new JsonObject();
+        w.addProperty("time_of_day", Math.floorMod(level.getOverworldClockTime(), 24000L));
+        w.addProperty("is_night", level.isDarkOutside());
+        w.addProperty("dimension", level.dimension().identifier().toString());
+        w.addProperty("biome", level.getBiome(feet).unwrapKey().map(k -> k.identifier().toString()).orElse("unknown"));
+        w.addProperty("raining", level.isRaining());
+        w.addProperty("thundering", level.isThundering());
+        // hostiles spawn where the block light is 0; the sky light is the rest of the brightness
+        w.addProperty("light", level.getMaxLocalRawBrightness(feet));
+        w.addProperty("block_light", level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet));
+        w.addProperty("game_mode", client.gameMode != null ? client.gameMode.getPlayerMode().getName() : "unknown");
+        return w;
     }
 
     /** Blocks worth naming one by one; everything else becomes a tally. */

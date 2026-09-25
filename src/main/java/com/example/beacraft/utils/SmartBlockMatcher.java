@@ -13,13 +13,18 @@ public class SmartBlockMatcher {
         if (state == null || query == null || query.isEmpty())
             return false;
 
-        String lowerQuery = query.toLowerCase().replace(" ", "_");
+        String lowerQuery = BlockQuery.normalize(query);
         Block block = state.getBlock();
         Identifier id = BuiltInRegistries.BLOCK.getKey(block);
 
-        // 1. Direct ID match (substring)
-        if (id.toString().contains(lowerQuery)) {
-            return true;
+        Identifier asked = Identifier.tryParse(lowerQuery);
+        switch (BlockQuery.mode(lowerQuery, asked != null && BuiltInRegistries.BLOCK.containsKey(asked))) {
+            case EXACT:
+                return BlockQuery.exact(id.getPath(), lowerQuery);
+            case PARTIAL:
+                return id.getPath().contains(lowerQuery);
+            default:
+                break; // a family word: the groups below
         }
 
         // 2. Semantic Tag Matching
@@ -33,9 +38,9 @@ public class SmartBlockMatcher {
                 return true;
         }
 
-        if (lowerQuery.contains("stone")) {
-            return state.is(BlockTags.BASE_STONE_OVERWORLD) || id.getPath().contains("stone")
-                    || id.getPath().contains("cobble");
+        if (lowerQuery.contains("stone") || lowerQuery.contains("cobble")) {
+            // stone as a material: what mines into cobblestone-like blocks, never an ore
+            return state.is(BlockTags.BASE_STONE_OVERWORLD) || id.getPath().equals("cobblestone");
         }
 
         if (lowerQuery.contains("ore")) {

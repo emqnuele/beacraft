@@ -619,6 +619,54 @@ def e_sight(c: Ctx, row: Row) -> None:
     row.ok = "oak_log" in seen and "iron_ore" in seen
 
 
+@scenario("S-scan", "sight", "scan iron_ore radius 64 with the ore 40 blocks away",
+          "SUCCESS naming the ore's coordinates, beyond what the state covers")
+def s_scan(c: Ctx, row: Row) -> None:
+    c.w.cmd("forceload add 32 -16 48 16")
+    c.w.set_block((40, FEET, 3), "iron_ore")
+    # a nearer ore of another kind: a scan for iron must not name it
+    c.w.set_block((0, -61, 5), "diamond_ore")
+    c.fresh()
+    p, row.seconds = c.run("scan", block="iron_ore", radius=64)
+    said = text_of(p)
+    c.w.set_block((40, FEET, 3), "air")
+    c.w.set_block((0, -61, 5), "stone")
+    c.w.cmd("forceload remove 32 -16 48 16")
+    row.said, row.world = said, "iron_ore at (40, -57, 3), diamond_ore at (0, -61, 5)"
+    row.ok = succeeded(p) and "(40, -57, 3)" in said and "(0, -61, 5)" not in said
+
+
+@scenario("S-busy", "sight", "scan while move_to 20 blocks runs",
+          "scan answers, and the walk still arrives")
+def s_busy(c: Ctx, row: Row) -> None:
+    c.w.set_block((-5, FEET, -5), "crafting_table")
+    c.fresh()
+    t0 = c.mod.send("move_to", x=20, y=FEET, z=0)
+    walk = c.mod.last_id
+    time.sleep(0.6)
+    scan, _ = c.run("scan", block="crafting_table", radius=32)
+    arrived = c.mod.wait_finished(t0, 60, rid=walk)
+    x = float(((c.fresh().get("player") or {}).get("position") or {}).get("x", 0))
+    row.seconds = time.time() - t0
+    row.said = f"scan: {text_of(scan)} | walk: {text_of(arrived)}"
+    row.world = f"x={x:.1f}"
+    row.ok = succeeded(scan) and succeeded(arrived) and x >= 19
+
+
+@scenario("S-night", "sight", "state at midnight",
+          "the world says night, and the time line reaches her")
+def s_night(c: Ctx, row: Row) -> None:
+    c.w.cmd("time set midnight")
+    try:
+        state = c.fresh(2.5)
+    finally:
+        c.w.cmd("time set noon")
+    world = state.get("world") or {}
+    row.said = json.dumps(world)[:120]
+    row.world = "time set midnight"
+    row.ok = world.get("is_night") is True and 17000 <= int(world.get("time_of_day", 0)) <= 19000
+
+
 def _named_blocks(state: Packet) -> set:
     """Every block kind the state places at a coordinate, wherever the mod put it."""
     names = set()

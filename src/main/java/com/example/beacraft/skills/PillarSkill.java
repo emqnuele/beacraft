@@ -131,6 +131,9 @@ public class PillarSkill implements Skill {
                     mineParams.addProperty("x", headPos.getX());
                     mineParams.addProperty("y", headPos.getY());
                     mineParams.addProperty("z", headPos.getZ());
+                    // only the block in the way: no tree felled, no drops chased
+                    mineParams.addProperty("vein", false);
+                    mineParams.addProperty("pickup", false);
 
                     mineSkill = new MineSkill();
                     mineSkill.start(mineParams, client);
@@ -193,12 +196,11 @@ public class PillarSkill implements Skill {
 
         // Priority 1: User specified block
         if (blockName != null && !blockName.isEmpty()) {
-            String query = blockName.toLowerCase().replace(" ", "_");
             for (int i = 0; i < 9; i++) {
                 ItemStack stack = client.player.getInventory().getItem(i);
                 if (isValidBuildingBlock(stack)) {
-                    String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
-                    if (id.contains(query)) {
+                    String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+                    if (com.example.beacraft.utils.ItemQuery.matches(id, blockName)) {
                         client.player.getInventory().setSelectedSlot(i);
                         return true;
                     }

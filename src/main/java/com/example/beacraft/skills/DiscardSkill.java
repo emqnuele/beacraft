@@ -1,6 +1,6 @@
 package com.example.beacraft.skills;
 
-import com.example.beacraft.utils.SmartBlockMatcher;
+import com.example.beacraft.utils.ItemQuery;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
@@ -73,7 +73,7 @@ public class DiscardSkill implements Skill {
                 ItemStack s = handler.getSlot(i).getItem();
                 if (!s.isEmpty()) {
                     String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
-                    if (SmartBlockMatcher.countsAs(id, itemQuery)) {
+                    if (ItemQuery.matches(id, itemQuery)) {
                         // THROW action: button=0 throws one, button=1 the stack.
                         // Vanilla has no "throw exactly N", so whole stacks go
                         // first and the remainder goes one at a time.
@@ -133,7 +133,9 @@ public class DiscardSkill implements Skill {
         JsonObject json = new JsonObject();
         json.addProperty("item", itemQuery);
         json.addProperty("count", dropped);
-        json.addProperty("message", "Dropped " + dropped + " " + itemQuery);
+        json.addProperty("message", dropped == 0 && itemQuery != null
+                ? "you carry no " + itemQuery + " (names are exact: stone is not cobblestone)"
+                : "dropped " + dropped + " " + itemQuery);
         return json;
     }
 

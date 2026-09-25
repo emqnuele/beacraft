@@ -1,6 +1,6 @@
 package com.example.beacraft.skills;
 
-import com.example.beacraft.utils.SmartBlockMatcher;
+import com.example.beacraft.utils.ItemQuery;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
@@ -107,7 +107,7 @@ public class ContainerSkill implements Skill {
                     ItemStack s = handler.getSlot(i).getItem();
                     if (!s.isEmpty()) {
                         String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
-                        if (SmartBlockMatcher.countsAs(id, itemQuery)) {
+                        if (ItemQuery.matches(id, itemQuery)) {
                             // Found item to store
                             LOGGER.info("Storing " + id + " from slot " + i);
                             client.gameMode.handleContainerInput(syncId, i, 0, ContainerInput.QUICK_MOVE, client.player);
@@ -124,7 +124,7 @@ public class ContainerSkill implements Skill {
                     ItemStack s = handler.getSlot(i).getItem();
                     if (!s.isEmpty()) {
                         String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
-                        if (SmartBlockMatcher.countsAs(id, itemQuery)) {
+                        if (ItemQuery.matches(id, itemQuery)) {
                             // Found item to retrieve
                             LOGGER.info("Retrieving " + id + " from slot " + i);
                             client.gameMode.handleContainerInput(syncId, i, 0, ContainerInput.QUICK_MOVE, client.player);

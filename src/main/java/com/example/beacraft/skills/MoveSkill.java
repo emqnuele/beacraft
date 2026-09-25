@@ -60,10 +60,14 @@ public class MoveSkill implements Skill {
     private boolean planRequested = false;
 
     private String result = "SUCCESS";
+    private boolean stoppedEarly = false;
+    private double lastDistance = -1;
 
     @Override
     public void start(JsonObject params, Minecraft client) {
         this.result = "SUCCESS"; // Reset
+        this.stoppedEarly = false;
+        this.lastDistance = -1;
         this.partialPath = false;
         this.replans = 0;
         this.closestApproach = Double.MAX_VALUE;
@@ -214,6 +218,7 @@ public class MoveSkill implements Skill {
                 break;
 
             case FOLLOWING:
+                lastDistance = Math.sqrt(client.player.blockPosition().distSqr(targetPos));
                 stepForwardIfArrived(client);
                 if (pathIndex >= currentPath.size()) {
                     reachedEndOfPath(client);
@@ -270,14 +275,14 @@ public class MoveSkill implements Skill {
         if (partialPath && replans < MAX_REPLANS && closerThanBefore) {
             closestApproach = distance;
             replans++;
-            LOGGER.info("Partial path ended " + String.format("%.1f", distance)
+            LOGGER.info("Partial path ended " + com.example.beacraft.utils.Fmt.num(distance)
                     + " blocks out, replanning (" + replans + "/" + MAX_REPLANS + ")");
             state = State.CALCULATING;
             planRequested = false;
             return;
         }
 
-        LOGGER.warn("Stopped " + String.format("%.1f", distance) + " blocks short of " + targetPos);
+        LOGGER.warn("Stopped " + com.example.beacraft.utils.Fmt.num(distance) + " blocks short of " + targetPos);
         this.result = "FAILURE";
         finished();
     }
@@ -446,6 +451,9 @@ public class MoveSkill implements Skill {
         p.addProperty("x", pos.getX());
         p.addProperty("y", pos.getY());
         p.addProperty("z", pos.getZ());
+        // only the block in the path: a log in the way used to fell the whole tree
+        p.addProperty("vein", false);
+        p.addProperty("pickup", false);
         currentSubSkill.start(p, client);
     }
 
@@ -572,6 +580,10 @@ public class MoveSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
+        if (state != State.FINISHED) {
+            stoppedEarly = true; // told to stop, not arrived: the answer must not say otherwise
+            result = "INTERRUPTED";
+        }
         if (planner != null) {
             planner.cancel();
         }
@@ -601,14 +613,26 @@ public class MoveSkill implements Skill {
         return json;
     }
 
+    @Override
+    public String describeProgress() {
+        String left = lastDistance >= 0 ? ", " + com.example.beacraft.utils.Fmt.num(lastDistance) + " blocks to go" : "";
+        return "walking to " + com.example.beacraft.utils.Fmt.pos(targetPos) + left
+                + (replans > 0 ? " after " + replans + " replans" : "");
+    }
+
     private String describeOutcome() {
+        if (stoppedEarly) {
+            return "Stopped on the way to " + com.example.beacraft.utils.Fmt.pos(targetPos)
+                    + (lastDistance >= 0 ? ", " + com.example.beacraft.utils.Fmt.num(lastDistance) + " blocks short" : "")
+                    + ".";
+        }
         if ("SUCCESS".equals(result)) {
-            return "Arrived at " + targetPos + ".";
+            return "Arrived at " + com.example.beacraft.utils.Fmt.pos(targetPos) + ".";
         }
         return switch (lastStatus) {
-            case FAILED -> "No route at all towards " + targetPos + ": walled in, or every way there is lethal.";
-            case PARTIAL -> "Could not reach " + targetPos + "; got as close as the terrain allows.";
-            case COMPLETE -> "Had a route to " + targetPos + " but could not walk it to the end.";
+            case FAILED -> "No route at all towards " + com.example.beacraft.utils.Fmt.pos(targetPos) + ": walled in, or every way there is lethal.";
+            case PARTIAL -> "Could not reach " + com.example.beacraft.utils.Fmt.pos(targetPos) + "; got as close as the terrain allows.";
+            case COMPLETE -> "Had a route to " + com.example.beacraft.utils.Fmt.pos(targetPos) + " but could not walk it to the end.";
         };
     }
 

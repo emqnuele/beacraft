@@ -171,6 +171,12 @@ public class BeaCraftMod implements ClientModInitializer {
         }
         json.add("concurrent", concurrent);
 
+        // how long each action may run, so the agent always waits longer than the mod works
+        JsonObject budgets = new JsonObject();
+        budgets.addProperty("default", com.example.beacraft.utils.Budgets.DEFAULT_SECONDS);
+        com.example.beacraft.utils.Budgets.table().forEach(budgets::addProperty);
+        json.add("budgets", budgets);
+
         return GSON.toJson(json);
     }
 

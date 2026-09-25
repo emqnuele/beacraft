@@ -31,6 +31,14 @@ public class AttackSkill implements Skill {
     private int targetId = -1;
     private String targetName = null;
     private int hitsUntilCrit = 0;
+    // an absent target used to be searched for forever
+    private static final int LOOKUP_TICKS = 100;
+    private int lookupTicks = 0;
+    // beyond this the target is chased with the path mover, not in a straight line
+    private static final double CHASE_DISTANCE = 4.0;
+    private MoveSkill chase;
+    private net.minecraft.core.BlockPos chaseGoal;
+    private String message = "";
 
     // Setup Phase Variables
     private boolean setupDone = false;
@@ -156,8 +164,12 @@ public class AttackSkill implements Skill {
         if (targetEntity == null) {
             locateTarget(client);
             if (targetEntity == null) {
-                // If still not found, keep searching.
-                // In a real scenario, we might want a timeout.
+                if (++lookupTicks > LOOKUP_TICKS) {
+                    result = "FAILURE_NOT_FOUND";
+                    message = "no " + (targetName != null ? targetName : "target #" + targetId) + " anywhere in sight";
+                    stop(client);
+                    finished = true;
+                }
                 return;
             }
         }
@@ -225,10 +237,41 @@ public class AttackSkill implements Skill {
         handleAutoEquip(client);
 
         // FASE B: Movimento e Tracking
+        if (dist > CHASE_DISTANCE) {
+            chaseWithPath(client);
+            return;
+        }
+        stopChase(client);
         handleMovement(client, dist);
 
         // FASE C & D: Attack & Defense
         handleCombatAction(client, dist);
+    }
+
+    /** Far off: walk a real path to it, repathing when it moves more than a few blocks. */
+    private void chaseWithPath(Minecraft client) {
+        net.minecraft.core.BlockPos goal = targetEntity.blockPosition();
+        if (chase == null || chaseGoal == null || chaseGoal.distSqr(goal) > 9 || chase.isFinished()) {
+            stopChase(client);
+            chase = new MoveSkill();
+            JsonObject p = new JsonObject();
+            p.addProperty("x", goal.getX());
+            p.addProperty("y", goal.getY());
+            p.addProperty("z", goal.getZ());
+            p.addProperty("allowPillaring", false);
+            p.addProperty("allowBridging", false);
+            chase.start(p, client);
+            chaseGoal = goal;
+        }
+        chase.tick(client);
+    }
+
+    private void stopChase(Minecraft client) {
+        if (chase != null) {
+            chase.stop(client);
+            chase = null;
+            chaseGoal = null;
+        }
     }
 
     private boolean handleAutoHeal(Minecraft client) {
@@ -758,6 +801,7 @@ public class AttackSkill implements Skill {
     @Override
     public void stop(Minecraft client) {
         LOGGER.info("AttackSkill stopped.");
+        stopChase(client);
         // Release all keys
         if (client.options != null) {
             client.options.keyUp.setDown(false);
@@ -789,7 +833,18 @@ public class AttackSkill implements Skill {
             json.addProperty("target_name", targetEntity.getType().getDescription().getString());
             json.addProperty("target_alive", targetEntity.isAlive());
         }
-        json.addProperty("message", "Attack routine finished");
+        String who = targetEntity != null ? targetEntity.getType().getDescription().getString()
+                : targetName != null ? targetName : "the target";
+        if (message.isEmpty()) {
+            if ("FAILURE_TARGET_TOO_FAR".equals(result)) {
+                message = who + " got more than 20 blocks away";
+            } else if (targetEntity != null && !targetEntity.isAlive()) {
+                message = "killed " + who;
+            } else {
+                message = "stopped fighting " + who;
+            }
+        }
+        json.addProperty("message", message);
         return json;
     }
 }

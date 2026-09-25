@@ -236,17 +236,29 @@ def _mine_near(c: Ctx, row: Row) -> None:
     row.ok = succeeded(p) and gone and row.seconds < 5
 
 
+def _frontmost() -> str:
+    """The app in front on macOS, read-only; "" where it cannot be asked."""
+    if platform.system() != "Darwin":
+        return ""
+    ask = 'tell application "System Events" to get name of first application process whose frontmost is true'
+    out = subprocess.run(["osascript", "-e", ask], capture_output=True, text=True, check=False)
+    return out.stdout.strip()
+
+
 @scenario("E-focus", "mine", "mine_block 2 blocks away with the game window unfocused",
           "SUCCESS in a couple of seconds")
 def e_focus(c: Ctx, row: Row) -> None:
-    if not c.unfocus:
-        row.said = "skipped: pass --unfocus to move the focus away from the game"
+    front = _frontmost()
+    if front.lower() == "java" and c.unfocus:
+        subprocess.run(["osascript", "-e", 'tell application "Finder" to activate'], check=False)
+        time.sleep(1.0)
+        front = _frontmost()
+    if not front or front.lower() == "java":
+        row.said = "skipped: the game has the focus (pass --unfocus to move it away)"
         row.ok = True
         return
-    if platform.system() == "Darwin":
-        subprocess.run(["osascript", "-e", 'tell application "Finder" to activate'], check=False)
-    time.sleep(1.0)
     _mine_near(c, row)
+    row.world += f" frontmost={front}"
 
 
 @scenario("E-screen", "mine", "mine_block while a crafting table screen is open",
@@ -262,15 +274,31 @@ def e_screen(c: Ctx, row: Row) -> None:
 
 # --- finding -----------------------------------------------------------------
 
-@scenario("E9a", "find", "find_block log with only floating, unreachable logs nearby",
-          "a FAILURE in under 10 s, not a livelock")
+@scenario("E9a", "find", "find_block log with only a half-cut tree: two logs floating 3-4 up",
+          "an answer in under 20 s, not a livelock; every log it reached is carried")
 def e9a(c: Ctx, row: Row) -> None:
-    c.w.set_block((4, FEET + 3, 0), "oak_log")
-    c.w.set_block((4, FEET + 4, 0), "oak_log")
+    logs = [(4, FEET + 3, 0), (4, FEET + 4, 0)]
+    for cell in logs:
+        c.w.set_block(cell, "oak_log")
+    c.fresh()
+    p, row.seconds = c.run("find_block", timeout=30.0, block="log", count=5)
+    time.sleep(1.0)
+    gone = len(logs) - c.w.placed(logs, "oak_log")
+    got = c.w.count("oak_log")
+    row.said, row.world = text_of(p), f"mined={gone} carried={got}"
+    row.ok = p is not None and row.seconds < 20 and got == gone
+
+
+@scenario("E9u", "find", "find_block log with only logs floating 7-8 up (out of vanilla reach)",
+          "FAILURE_NONE_REACHABLE in under 10 s")
+def e9u(c: Ctx, row: Row) -> None:
+    # 6 up is still in reach from the ground: vanilla measures 4.5 to the block's box, not its centre
+    c.w.set_block((4, FEET + 7, 0), "oak_log")
+    c.w.set_block((4, FEET + 8, 0), "oak_log")
     c.fresh()
     p, row.seconds = c.run("find_block", timeout=30.0, block="log", count=5)
     row.said, row.world = text_of(p), f"carried={c.w.count('oak_log')}"
-    row.ok = p is not None and result_of(p).startswith("FAILURE") and row.seconds < 10
+    row.ok = result_of(p) == "FAILURE_NONE_REACHABLE" and row.seconds < 10
 
 
 @scenario("E9b", "find", "find_block oak_log count=5, trees 10-12 blocks away",
@@ -415,8 +443,26 @@ def e17(c: Ctx, row: Row) -> None:
     row.ok = p is not None and result_of(p).startswith("FAILURE") and row.seconds < 10
 
 
-# --- items -------------------------------------------------------------------
+@scenario("E-flee", "protocol", "hit down to 5 health by a zombie, with no weapon",
+          "a flee reflex, and she ends up well away from the zombie")
+def e_flee(c: Ctx, row: Row) -> None:
+    c.w.cmd(f"summon zombie 2 {FEET} 0 {{NoAI:1b}}")
+    t0 = time.time()
+    # one blow: split in two, full saturation regenerates her back over 6 in between.
+    # easy difficulty scales a mob's hit to min(x/2 + 1, x): 28 lands as 15, leaving 5
+    c.w.cmd(f"damage {c.w.player} 28 minecraft:mob_attack by @e[type=zombie,limit=1,sort=nearest]")
+    fled = c.mod.wait_for(t0, lambda q: q.get("type") == "reflex" and q.get("reflex") == "flee"
+                          and q.get("event") == "finished", 30.0)
+    row.seconds = time.time() - t0
+    x, _, z = c.fresh()["player"]["position"].values()
+    away = ((x - 2.5) ** 2 + (z - 0.5) ** 2) ** 0.5
+    c.w.cmd("kill @e[type=zombie]")
+    row.said = (fled or {}).get("message", "(no flee reflex)")
+    row.world = f"{away:.1f} blocks from the zombie"
+    row.ok = fled is not None and away >= 12
 
+
+# --- items ---
 @scenario("E-match", "items", "discard_item stone, carrying stone tools and cobblestone",
           "only the 5 stone go; tools and cobblestone stay")
 def e_match(c: Ctx, row: Row) -> None:

@@ -28,6 +28,11 @@ public interface Skill {
         return Protocol.messageOf(getFeedback());
     }
 
+    /** Where it has got to, for the answer when the watchdog gives up on it. */
+    default String describeProgress() {
+        return "";
+    }
+
     /** What it did, step by step, so a failure explains itself. */
     default List<String> log() {
         return List.of();

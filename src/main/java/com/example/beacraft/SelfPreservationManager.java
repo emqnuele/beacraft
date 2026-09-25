@@ -1,6 +1,7 @@
 package com.example.beacraft;
 
 import com.example.beacraft.skills.AttackSkill;
+import com.example.beacraft.utils.Reflexes;
 import com.example.beacraft.skills.Skill;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -78,7 +79,10 @@ public class SelfPreservationManager {
             // a decision about her, and she should always get to react to that.
             broadcastCombat(client, attacker, damageTaken, currentHealth);
 
-            if (attacker != null) {
+            if (attacker != null && damageTaken > 0
+                    && Reflexes.shouldFlee(currentHealth, hasWeapon(client))) {
+                flee(client, attacker);
+            } else if (attacker != null) {
                 handleValidThreat(client, attacker, damageTaken);
             } else {
                 LOGGER.warn("Damage taken, but could not identify attacker. Scanning for nearby candidates...");
@@ -114,6 +118,33 @@ public class SelfPreservationManager {
         }
 
         ActionManager.broadcast(json.toString());
+    }
+
+    private static boolean hasWeapon(Minecraft client) {
+        var inv = client.player.getInventory();
+        for (int i = 0; i < com.example.beacraft.utils.Hands.SLOTS; i++) {
+            if (!inv.getItem(i).isEmpty() && Reflexes.isWeapon(com.example.beacraft.utils.Hands.id(inv.getItem(i)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Three hearts left and nothing to fight with: fighting on is how she dies. */
+    private static void flee(Minecraft client, Entity attacker) {
+        if (ActionManager.getCurrentSkill() instanceof com.example.beacraft.skills.MoveAwaySkill) {
+            return; // already running
+        }
+        String who = attacker.getType().getDescription().getString();
+        JsonObject params = new JsonObject();
+        params.addProperty("distance", Reflexes.FLEE_DISTANCE);
+        params.addProperty("from_x", attacker.getX());
+        params.addProperty("from_z", attacker.getZ());
+        threatQueue.clear();
+        ActionManager.startReflex("flee", new com.example.beacraft.skills.MoveAwaySkill(), params,
+                "fleeing: " + who,
+                "running from " + who + " at " + com.example.beacraft.utils.Fmt.num(client.player.getHealth())
+                        + " health with no weapon");
     }
 
     private static Entity getBestGuessAttacker(Minecraft client) {
@@ -166,7 +197,8 @@ public class SelfPreservationManager {
 
         // Immediate Reaction Check:
         Skill currentSkill = ActionManager.getCurrentSkill();
-        boolean isAlreadyFighting = (currentSkill instanceof AttackSkill);
+        boolean isAlreadyFighting = currentSkill instanceof AttackSkill
+                || currentSkill instanceof com.example.beacraft.skills.MoveAwaySkill;
 
         if (!isAlreadyFighting) {
             triggerDefense(client, attacker, damageTaken);
@@ -219,8 +251,8 @@ public class SelfPreservationManager {
         // NOTE: We need to check if we are truly attacking.
         Skill currentSkill = ActionManager.getCurrentSkill();
 
-        // If we are currently executing AttackSkill
-        if (currentSkill instanceof AttackSkill) {
+        // fighting already, or running: the queue must not drag her back into it
+        if (currentSkill instanceof AttackSkill || currentSkill instanceof com.example.beacraft.skills.MoveAwaySkill) {
             return; // Let it finish
         }
 

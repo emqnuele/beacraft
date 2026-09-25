@@ -31,6 +31,10 @@ public class BridgeSkill implements Skill {
     private int placedCount = 0;
     private BlockPos startPos;
     private boolean useDiagonal = true;
+    // on flat ground there is no edge to find, and she used to walk backwards forever looking
+    private static final int FIND_EDGE_TICKS = 60;
+    private int edgeTicks = 0;
+    private String message = "";
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -88,6 +92,8 @@ public class BridgeSkill implements Skill {
 
         state = State.CENTER;
         placedCount = 0;
+        edgeTicks = 0;
+        message = "";
         LOGGER.info("Starting Diagonal BridgeSkill dir: " + bridgeDir + " count: " + blocksToBridge);
     }
 
@@ -144,6 +150,13 @@ public class BridgeSkill implements Skill {
                 break;
 
             case FIND_EDGE:
+                if (++edgeTicks > FIND_EDGE_TICKS) {
+                    result = "FAILURE_NO_EDGE";
+                    message = "not standing at an edge facing " + bridgeDir.getName()
+                            + ": bridging starts from the edge of a drop";
+                    stop(client);
+                    return;
+                }
                 client.options.keyShift.setDown(true);
                 client.options.keyDown.setDown(true);
                 client.options.keyRight.setDown(true);
@@ -177,6 +190,7 @@ public class BridgeSkill implements Skill {
                 if (!hasBlocks) {
                     LOGGER.warn("No building blocks found!");
                     result = "FAILURE_NO_BLOCKS";
+                    message = "ran out of blocks after " + placedCount + " of " + blocksToBridge;
                     stop(client);
                     return;
                 }
@@ -266,7 +280,8 @@ public class BridgeSkill implements Skill {
         JsonObject json = new JsonObject();
         json.addProperty("blocks_placed", placedCount);
         json.addProperty("direction", bridgeDir.toString());
-        json.addProperty("message", "Bridge complete");
+        json.addProperty("message", !message.isEmpty() ? message
+                : "bridged " + placedCount + " of " + blocksToBridge + " blocks " + bridgeDir.getName());
         return json;
     }
 }

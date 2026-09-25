@@ -1,386 +1,293 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.ActionManager;
+import com.example.beacraft.utils.InventoryTracker;
+import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.SmartBlockMatcher;
+import com.example.beacraft.utils.StandingSpots;
+import com.example.beacraft.utils.VeinSearch;
+import com.example.beacraft.utils.WorldOracle;
 import com.google.gson.JsonObject;
-import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.HashSet;
 
+/**
+ * Finds blocks of a kind, mines them and picks up the drops until she carries
+ * {@code count} more of it, or there is nothing left she can get to.
+ *
+ * <p>Each find is handed whole to {@link MineSkill}, which walks into reach on
+ * its own and gives up on a block after two failed walks. A block that yields
+ * nothing is never looked at again, with the rest of its vein: a log floating
+ * out of reach used to be found, skipped and found again on every tick.
+ */
 public class FindSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-find");
 
-    private enum SearchState {
-        SEARCHING,
-        MOVING,
-        MINING,
-        FINISHED
-    }
-
-    private SearchState state = SearchState.SEARCHING;
-    private MoveSkill moveSkill = null;
-    private MineSkill mineSkill = null;
-    private BlockPos targetBlockPos = null;
-
-    // Search State params
-    private String searchQuery;
-    private int currentRadius = 0;
-    private int maxRadius = 100;
-    private boolean allowPillaring = false;
-    private boolean allowBridging = false;
+    public static final int DEFAULT_RADIUS = 48;
+    public static final int MAX_RADIUS = 100;
     private static final int BLOCKS_PER_TICK = 40000;
-
-    // Tracker
-    private com.example.beacraft.utils.InventoryTracker tracker;
-
-    // Quota params
-    private int targetCount = 7; // Default "satisfaction quota"
-
-    // Locking state
-    private boolean isLocked = false;
-    private BlockPos lastMinedPos = null;
     private static final int LOCKED_RADIUS = 8;
-    private boolean foundAny = false;
 
-    // Robustness: Ignore blocks we tried and failed to reach
-    private final Set<BlockPos> unreachableBlocks = new HashSet<>();
+    private enum State { SEARCHING, MINING, FINISHED }
+
+    private State state = State.SEARCHING;
+    private MineSkill mineSkill;
+    private BlockPos target;
+
+    private String query;
+    private int currentRadius;
+    private int maxRadius = DEFAULT_RADIUS;
+    private int targetCount = 7;
+    private InventoryTracker tracker;
+
+    private boolean isLocked;
+    private BlockPos lastMinedPos;
+    private int candidates;
+    private int blocksMined;
+    private final Set<BlockPos> unreachable = new HashSet<>();
+    private final List<String> log = new ArrayList<>();
+    private long startedAt;
+    private String result = "SUCCESS";
+    private String message = "";
 
     @Override
     public void start(JsonObject params, Minecraft client) {
         if (!params.has("block")) {
-            LOGGER.warn("Find action missing 'block' parameter");
-            state = SearchState.FINISHED;
+            finish("FAILURE_MISSING_ARGS", "find_block needs a block to look for.");
             return;
         }
-
-        this.searchQuery = params.get("block").getAsString();
-        this.maxRadius = params.has("radius") ? params.get("radius").getAsInt() : 100;
-        this.allowPillaring = params.has("allowPillaring") ? params.get("allowPillaring").getAsBoolean() : false;
-        this.allowBridging = params.has("allowBridging") ? params.get("allowBridging").getAsBoolean() : false;
-
-        // Count / Quota
-        if (params.has("count")) {
-            this.targetCount = params.get("count").getAsInt();
-        } else {
-            this.targetCount = 7; // Default Smart Quota
-        }
-
-        this.currentRadius = 0;
-        this.targetBlockPos = null;
-        this.moveSkill = null;
-        this.mineSkill = null;
-        this.isLocked = false;
-        this.lastMinedPos = null;
-        this.foundAny = false;
-        this.unreachableBlocks.clear();
-        this.state = SearchState.SEARCHING;
-
-        // Initialize Passive Tracker
-        this.tracker = new com.example.beacraft.utils.InventoryTracker(client, searchQuery, targetCount);
-
+        query = params.get("block").getAsString();
+        maxRadius = params.has("radius") ? Math.max(1, Math.min(MAX_RADIUS, params.get("radius").getAsInt()))
+                : DEFAULT_RADIUS;
+        targetCount = params.has("count") ? Math.max(1, params.get("count").getAsInt()) : 7;
+        tracker = new InventoryTracker(client, query, targetCount);
+        startedAt = System.currentTimeMillis();
+        state = State.SEARCHING;
         ActionManager.updatePhase("find_block");
-        LOGGER.info("Started searching for: " + searchQuery + " (Radius: " + maxRadius + ", MaxCount: " + targetCount
-                + ")");
-        LOGGER.info("Initial Inventory Count for '" + searchQuery + "': " + tracker.getInitialCount());
+        LOGGER.info("Looking for " + query + " (radius " + maxRadius + ", count " + targetCount + ")");
     }
 
     @Override
     public void tick(Minecraft client) {
-        if (state == SearchState.FINISHED)
+        if (state == State.FINISHED || client.player == null || client.level == null) {
             return;
-        if (client.player == null || client.level == null)
-            return;
-
-        // Always check tracker regardless of state
-        if (tracker != null) {
-            tracker.tick(client);
-            if (tracker.isFinished()) {
-                LOGGER.info("Target quota reached via Tracker. Stopping immediately.");
-                if (moveSkill != null)
-                    moveSkill.stop(client);
-                if (mineSkill != null)
-                    mineSkill.stop(client);
-                foundAny = true;
-                stop(client);
-                return;
-            }
         }
-
+        tracker.tick(client);
+        if (tracker.isFinished() && state != State.MINING) {
+            conclude(client);
+            return;
+        }
         switch (state) {
-            case SEARCHING:
-                ActionManager.updatePhase("find_block");
-                performSearchStep(client);
-                break;
-
-            case MOVING:
-                if (moveSkill != null) {
-                    moveSkill.tick(client);
-                    if (moveSkill.isFinished()) {
-                        // Check result
-                        // whether we arrived is a matter of distance, not of what the
-                        // mover thinks: the target is the block itself, and nobody can
-                        // stand inside a tree trunk, so the walk always ends "short"
-                        String res = moveSkill.getResult();
-                        if (checkArrival(client)) {
-                            startMining(client);
-                        } else {
-                            // MOVEMENT FAILED
-                            LOGGER.warn("Could not get within reach of " + targetBlockPos
-                                    + " (" + res + "), skipping it");
-                            if (targetBlockPos != null) {
-                                unreachableBlocks.add(targetBlockPos);
-                            }
-
-                            // Resume Searching
-                            targetBlockPos = null;
-                            moveSkill = null;
-                            // Do NOT reset radius completely, that would be inefficient.
-                            // But we might have skipped other candidates in inner shells.
-                            // Ideally, we should continue scanning current shell.
-                            // But for simplicity, let's just resume state (currentRadius is preserved).
-                            state = SearchState.SEARCHING;
-                        }
-                    }
-                }
-                break;
-
-            case MINING:
-                if (mineSkill != null) {
-                    mineSkill.tick(client);
-
-                    if (mineSkill.isFinished()) {
-                        LOGGER.info("Mining complete. Rescanning area...");
-
-                        isLocked = true;
-                        lastMinedPos = targetBlockPos;
-                        foundAny = true;
-
-                        // Reset for next search cycle
-                        mineSkill = null;
-                        moveSkill = null;
-                        targetBlockPos = null;
-                        currentRadius = 0; // Reset radius for local search
-                        state = SearchState.SEARCHING;
-                    }
-                }
-                break;
-
-            case FINISHED:
-                break;
+            case SEARCHING -> search(client);
+            case MINING -> mine(client);
+            default -> { }
         }
     }
 
-    private boolean checkArrival(Minecraft client) {
-        if (targetBlockPos == null)
-            return false;
-        double distSq = client.player.position().distanceToSqr(Vec3.atCenterOf(targetBlockPos));
-        return distSq < 36.0;
-    }
-
-    private void startMining(Minecraft client) {
-        // Verify block still exists
-        BlockState s = client.level.getBlockState(targetBlockPos);
-        if (!SmartBlockMatcher.matches(s, searchQuery)) {
-            LOGGER.warn("Target block changed or vanished before mining: " + targetBlockPos);
-            targetBlockPos = null;
-            moveSkill = null;
-            state = SearchState.SEARCHING; // Just loop back
-            return;
-        }
-
-        LOGGER.info("Starting vein mine on target: " + targetBlockPos);
-        ActionManager.updatePhase("mine_block"); // Update status for Watchdog!
-
-        mineSkill = new MineSkill();
-        JsonObject mineParams = new JsonObject();
-        mineParams.addProperty("x", targetBlockPos.getX());
-        mineParams.addProperty("y", targetBlockPos.getY());
-        mineParams.addProperty("z", targetBlockPos.getZ());
-        mineSkill.start(mineParams, client);
-        state = SearchState.MINING;
-    }
-
-    private void performSearchStep(Minecraft client) {
-        BlockPos searchCenter = (isLocked && lastMinedPos != null) ? lastMinedPos : client.player.blockPosition();
-        int searchLimit = isLocked ? LOCKED_RADIUS : maxRadius;
-
-        int blocksChecked = 0;
-
-        while (currentRadius <= searchLimit && blocksChecked < BLOCKS_PER_TICK) {
-            List<BlockPos> matches = scanShell(client, searchCenter, currentRadius);
-
-            // Filter Matches
-            matches.removeIf(unreachableBlocks::contains);
-
-            blocksChecked += getShellVolume(currentRadius);
-
+    private void search(Minecraft client) {
+        ActionManager.updatePhase("find_block");
+        BlockPos center = isLocked && lastMinedPos != null ? lastMinedPos : client.player.blockPosition();
+        int limit = isLocked ? LOCKED_RADIUS : maxRadius;
+        int checked = 0;
+        WorldOracle world = new MinecraftWorldOracle(client);
+        while (currentRadius <= limit && checked < BLOCKS_PER_TICK) {
+            List<BlockPos> matches = scanShell(client, center, currentRadius);
+            matches.removeIf(unreachable::contains);
+            checked += shellVolume(currentRadius);
             if (!matches.isEmpty()) {
-                // Sort by distance
-                // while finishing a vein, nearest means nearest to the rest of the
-                // vein: the log above your head is further from you than the foot
-                // of the next tree, and that is how Bea used to end up wandering
-                Vec3 reference = (isLocked && lastMinedPos != null)
-                        ? Vec3.atCenterOf(lastMinedPos)
-                        : client.player.position();
-                matches.sort((b1, b2) -> Double.compare(
-                        Vec3.atCenterOf(b1).distanceToSqr(reference),
-                        Vec3.atCenterOf(b2).distanceToSqr(reference)));
-
-                BlockPos bestPos = matches.get(0);
-                LOGGER.info("Found " + searchQuery + " at " + bestPos + " (dist: "
-                        + Math.sqrt(Vec3.atCenterOf(bestPos).distanceToSqr(client.player.position())) + ")");
-
-                startMovement(client, bestPos);
+                // a block with open air beside it before a buried one: the buried
+                // one means digging, and often a detour to get at it
+                Vec3 ref = Vec3.atCenterOf(center);
+                matches.sort(Comparator.comparing((BlockPos p) -> !StandingSpots.exposed(p, world))
+                        .thenComparingDouble(p -> Vec3.atCenterOf(p).distanceToSqr(ref)));
+                startMining(client, matches.get(0));
                 return;
             }
-
             currentRadius++;
         }
-
-        if (currentRadius > searchLimit) {
-            String msg = isLocked
-                    ? "Feature exhausted (Locked Search)."
-                    : "No more valid " + searchQuery + " found within radius " + maxRadius + ".";
-
+        if (currentRadius > limit) {
             if (isLocked) {
-                LOGGER.info(msg + " Unlocking to find more...");
-                isLocked = false;
+                isLocked = false; // this tree is done: look further afield
                 lastMinedPos = null;
                 currentRadius = 0;
-                // Don't stop, just continue next tick
                 return;
-            } else {
-                LOGGER.info(msg + " Finished.");
-                stop(client);
             }
+            conclude(client);
         }
+    }
+
+    private void startMining(Minecraft client, BlockPos pos) {
+        target = pos;
+        candidates++;
+        ActionManager.updatePhase("mine_block");
+        mineSkill = new MineSkill();
+        JsonObject p = new JsonObject();
+        p.addProperty("x", pos.getX());
+        p.addProperty("y", pos.getY());
+        p.addProperty("z", pos.getZ());
+        mineSkill.start(p, client);
+        state = State.MINING;
+    }
+
+    private void mine(Minecraft client) {
+        mineSkill.tick(client);
+        if (!mineSkill.isFinished()) {
+            return;
+        }
+        int mined = mineSkill.getBlocksMined();
+        blocksMined += mined;
+        log.add(mineSkill.getResult() + ": " + mineSkill.message());
+        if ("FAILURE_WRONG_TOOL".equals(mineSkill.getResult())) {
+            finish("FAILURE_WRONG_TOOL", mineSkill.message());
+            return;
+        }
+        if (mined == 0) {
+            // never again: this block and every block of its vein
+            BlockState kind = client.level.getBlockState(target);
+            unreachable.add(target);
+            if (!kind.isAir()) {
+                unreachable.addAll(VeinSearch.connected(target,
+                        p -> client.level.getBlockState(p).getBlock() == kind.getBlock(), VeinSearch.MAX_BLOCKS));
+            }
+        } else {
+            isLocked = true;
+            lastMinedPos = target;
+        }
+        mineSkill = null;
+        target = null;
+        currentRadius = 0;
+        state = State.SEARCHING;
+    }
+
+    private void conclude(Minecraft client) {
+        int collected = tracker.getCollectedCount();
+        long seconds = (System.currentTimeMillis() - startedAt) / 1000;
+        String skipped = unreachable.isEmpty() ? "" : "; skipped " + unreachable.size() + " out of reach";
+        String code;
+        String what;
+        if (collected >= targetCount) {
+            code = "SUCCESS";
+            what = "collected " + collected + "/" + targetCount + " " + query + " in " + seconds + " s";
+        } else if (collected > 0) {
+            code = "FAILURE_NOT_ENOUGH";
+            what = "collected " + collected + "/" + targetCount + " " + query + " in " + seconds
+                    + " s; there is no more within " + maxRadius + " blocks that she can get to";
+        } else if (candidates > 0) {
+            code = "FAILURE_NONE_REACHABLE";
+            what = "found " + query + " but could not get any of it in " + seconds + " s";
+        } else {
+            code = "FAILURE_NONE_FOUND";
+            what = "there is no " + query + " within " + maxRadius + " blocks";
+        }
+        finish(code, what + skipped + ".");
     }
 
     private List<BlockPos> scanShell(Minecraft client, BlockPos center, int r) {
-        List<BlockPos> hits = new java.util.ArrayList<>();
+        List<BlockPos> hits = new ArrayList<>();
         if (r == 0) {
-            if (check(client, center, hits))
-                return hits;
+            check(client, center, hits);
             return hits;
         }
-
-        // Optimized Shell Scanner
-        int yMin = -r;
-        int yMax = r;
-        int xMin = -r;
-        int xMax = r;
-        int zMin = -r;
-        int zMax = r;
-
-        // Iterate faces
-        // Top/Bottom (XY plane at zMin/zMax? No. XZ plane at yMin/yMax)
-        for (int x = xMin; x <= xMax; x++) {
-            for (int z = zMin; z <= zMax; z++) {
-                check(client, center.offset(x, yMax, z), hits);
-                check(client, center.offset(x, yMin, z), hits);
+        for (int x = -r; x <= r; x++) {
+            for (int z = -r; z <= r; z++) {
+                check(client, center.offset(x, r, z), hits);
+                check(client, center.offset(x, -r, z), hits);
             }
         }
-
-        // Front/Back (XY plane at zMin/zMax)
-        // Avoid corners already checked by Top/Bottom (yMin/yMax)
-        for (int x = xMin; x <= xMax; x++) {
-            for (int y = yMin + 1; y <= yMax - 1; y++) {
-                check(client, center.offset(x, y, zMax), hits);
-                check(client, center.offset(x, y, zMin), hits);
+        for (int x = -r; x <= r; x++) {
+            for (int y = -r + 1; y <= r - 1; y++) {
+                check(client, center.offset(x, y, r), hits);
+                check(client, center.offset(x, y, -r), hits);
             }
         }
-
-        // Left/Right (YZ plane at xMin/xMax)
-        // Avoid edges already checked
-        for (int y = yMin + 1; y <= yMax - 1; y++) {
-            for (int z = zMin + 1; z <= zMax - 1; z++) {
-                check(client, center.offset(xMax, y, z), hits);
-                check(client, center.offset(xMin, y, z), hits);
+        for (int y = -r + 1; y <= r - 1; y++) {
+            for (int z = -r + 1; z <= r - 1; z++) {
+                check(client, center.offset(r, y, z), hits);
+                check(client, center.offset(-r, y, z), hits);
             }
         }
-
         return hits;
     }
 
-    private boolean check(Minecraft client, BlockPos pos, List<BlockPos> hits) {
-        // Optimization: Don't getBlockState if outside world height
-        if (pos.getY() < client.level.getMinY() || pos.getY() > client.level.getMaxY())
-            return false;
-
-        BlockState state = client.level.getBlockState(pos);
-        if (state.isAir())
-            return false; // Fast fail
-
-        if (SmartBlockMatcher.matches(state, searchQuery)) {
-            hits.add(pos);
-            return true;
+    private void check(Minecraft client, BlockPos pos, List<BlockPos> hits) {
+        if (pos.getY() < client.level.getMinY() || pos.getY() > client.level.getMaxY()) {
+            return;
         }
-        return false;
+        BlockState s = client.level.getBlockState(pos);
+        if (!s.isAir() && SmartBlockMatcher.matches(s, query)) {
+            hits.add(pos);
+        }
     }
 
-    private int getShellVolume(int r) {
-        if (r == 0)
-            return 1;
-        return (int) (24L * r * r + 2);
+    private static int shellVolume(int r) {
+        return r == 0 ? 1 : (int) (24L * r * r + 2);
     }
 
-    private void startMovement(Minecraft client, BlockPos target) {
-        this.targetBlockPos = target;
-        JsonObject moveParams = new JsonObject();
-        moveParams.addProperty("x", target.getX() + 0.5);
-        moveParams.addProperty("y", target.getY());
-        moveParams.addProperty("z", target.getZ() + 0.5);
-        moveParams.addProperty("allowPillaring", this.allowPillaring);
-        moveParams.addProperty("allowBridging", this.allowBridging);
-
-        ActionManager.updatePhase("move_to"); // Update status!
-
-        moveSkill = new MoveSkill();
-        moveSkill.start(moveParams, client);
-        state = SearchState.MOVING;
+    private void finish(String code, String why) {
+        result = code;
+        message = why;
+        state = State.FINISHED;
+        LOGGER.info("find_block: " + why);
     }
 
     @Override
     public void stop(Minecraft client) {
-        if (moveSkill != null)
-            moveSkill.stop(client);
-        if (mineSkill != null)
+        if (mineSkill != null) {
             mineSkill.stop(client);
-
-        // Just to be safe, if we stop prematurely, reset action
-        // But ActionManager.stop() handles resetting to "idle".
-
-        state = SearchState.FINISHED;
+            mineSkill = null;
+        }
+        if (state != State.FINISHED) {
+            int collected = tracker != null ? tracker.getCollectedCount() : 0;
+            message = "stopped with " + collected + "/" + targetCount + " " + query + " collected.";
+        }
+        state = State.FINISHED;
     }
 
     @Override
     public boolean isFinished() {
-        return state == SearchState.FINISHED;
+        return state == State.FINISHED;
+    }
+
+    @Override
+    public String getResult() {
+        return result;
+    }
+
+    @Override
+    public String message() {
+        return message;
+    }
+
+    @Override
+    public List<String> log() {
+        return log;
+    }
+
+    @Override
+    public String describeProgress() {
+        int collected = tracker != null ? tracker.getCollectedCount() : 0;
+        String doing = mineSkill != null ? mineSkill.describeProgress() : "searching within " + currentRadius + " blocks";
+        return "collected " + collected + "/" + targetCount + " " + query + "; " + doing;
     }
 
     @Override
     public JsonObject getFeedback() {
         JsonObject json = new JsonObject();
-        json.addProperty("query", searchQuery);
-        json.addProperty("radius_checked", currentRadius);
-        json.addProperty("items_found", foundAny);
-
-        int collected = (tracker != null) ? tracker.getCollectedCount() : 0;
-        json.addProperty("total_collected", collected);
-        json.addProperty("failed_paths", unreachableBlocks.size());
-        json.addProperty("message",
-                foundAny ? "Collected " + collected + " " + searchQuery : "No reachable resources found");
+        json.addProperty("query", query);
+        json.addProperty("total_collected", tracker != null ? tracker.getCollectedCount() : 0);
+        json.addProperty("blocks_mined", blocksMined);
+        json.addProperty("skipped_unreachable", unreachable.size());
+        json.addProperty("message", message);
         return json;
-    }
-
-    @Override
-    public String getResult() {
-        return foundAny ? "SUCCESS" : "FAILURE";
     }
 }

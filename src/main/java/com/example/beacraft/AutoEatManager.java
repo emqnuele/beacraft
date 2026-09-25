@@ -1,6 +1,8 @@
 package com.example.beacraft;
 
 import com.example.beacraft.skills.EatSkill;
+import com.example.beacraft.skills.Skill;
+import com.example.beacraft.utils.Reflexes;
 
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -19,34 +21,33 @@ public class AutoEatManager {
         if (client.player == null || client.level == null)
             return;
 
-        // Decrease cooldown
         if (cooldown > 0) {
             cooldown--;
             return;
         }
 
-        // 1. Condition: Must be Idle (ActionManager has no active skill)
-        if (ActionManager.getCurrentSkill() != null) {
+        // already eating, on her own or because she was asked to
+        Skill running = ActionManager.getCurrentSkill();
+        if (running instanceof EatSkill) {
+            return;
+        }
+        // a fight or a flight has the body; the fight heals on its own
+        if (running != null && !ActionManager.isOnRequest()) {
             return;
         }
 
-        // 2. Condition: Must be Hungry
-        // foodLevel is 0-20. 20 is full.
-        if (client.player.getFoodData().getFoodLevel() < 20) {
-            // We are hungry and doing nothing.
-            // Let's eat!
-            // with nothing edible this fired every five seconds and failed every time
-            if (!EatSkill.hasFood(client)) {
-                return;
-            }
-            int food = client.player.getFoodData().getFoodLevel();
-            LOGGER.info("AutoEat: Hunger detected (" + food + "/20). Starting EatSkill.");
-
-            ActionManager.startReflex("eat", new EatSkill(), new JsonObject(), "eat",
-                    "eating: food was " + food + "/20");
-
-            // Set cooldown to prevent spam if EatSkill fails instantly (e.g. no food)
-            cooldown = 100; // 5 seconds
+        int food = client.player.getFoodData().getFoodLevel();
+        float health = client.player.getHealth();
+        boolean idle = running == null;
+        // with nothing edible this fired every five seconds and failed every time
+        if (!Reflexes.shouldEat(food, health, idle) || !EatSkill.hasFood(client)) {
+            return;
         }
+
+        LOGGER.info("AutoEat: food " + food + "/20, health " + health + (idle ? "" : " (emergency)"));
+        String why = idle ? "eat" : "eating: hurt and hungry";
+        ActionManager.startReflex("eat", new EatSkill(true), new JsonObject(), why,
+                (idle ? "eating: food was " : "eating first, hurt and hungry: food was ") + food + "/20");
+        cooldown = 100; // 5 seconds
     }
 }

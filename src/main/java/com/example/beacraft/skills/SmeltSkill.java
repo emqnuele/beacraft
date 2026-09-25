@@ -1,6 +1,6 @@
 package com.example.beacraft.skills;
 
-import com.example.beacraft.utils.SmartBlockMatcher;
+import com.example.beacraft.utils.ItemQuery;
 import com.example.beacraft.ActionManager;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -177,7 +177,7 @@ public class SmeltSkill implements Skill {
             ItemStack s = handler.getSlot(i).getItem();
             if (!s.isEmpty()) {
                 String id = BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
-                if (SmartBlockMatcher.countsAs(id, itemId)) {
+                if (ItemQuery.matches(id, itemId)) {
                     return i;
                 }
             }

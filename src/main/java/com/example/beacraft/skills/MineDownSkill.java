@@ -107,6 +107,9 @@ public class MineDownSkill implements Skill {
                     mineParams.addProperty("x", below.getX());
                     mineParams.addProperty("y", below.getY());
                     mineParams.addProperty("z", below.getZ());
+                    // only the block in the way: no tree felled, no drops chased
+                    mineParams.addProperty("vein", false);
+                    mineParams.addProperty("pickup", false);
 
                     mineSkill = new MineSkill();
                     mineSkill.start(mineParams, client);

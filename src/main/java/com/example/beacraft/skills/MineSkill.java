@@ -1,449 +1,489 @@
 package com.example.beacraft.skills;
 
-import net.minecraft.core.registries.BuiltInRegistries;
+import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.Hands;
+import com.example.beacraft.utils.MinecraftWorldOracle;
+import com.example.beacraft.utils.RotationUtils;
+import com.example.beacraft.utils.StandingSpots;
+import com.example.beacraft.utils.VeinSearch;
+import com.example.beacraft.utils.WorldOracle;
 import com.google.gson.JsonObject;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Breaks a block, and the rest of its tree or vein, and picks up what drops.
+ *
+ * <p>It breaks through the game mode, not by holding the attack key: vanilla
+ * only honours a held attack key while the window has the mouse grabbed and no
+ * screen is open, so a stream with the game in the background mined nothing.
+ * A block counts only once the world agrees it is gone, and the answer says
+ * what was mined, what was picked up and what was left, and why.
+ */
 public class MineSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-mine");
 
-    private enum State {
-        IDLE,
-        NAVIGATING,
-        MINING,
-        FINISHED
-    }
+    // walks that end short of a spot, per block, before that block is given up
+    private static final int MAX_NAV_FAILURES = 2;
+    // ticks the world gets to take a broken block back before it counts
+    private static final int CONFIRM_TICKS = 4;
+    // a block that has not broken in this long is not going to
+    private static final int MAX_BREAK_TICKS = 400;
+    private static final float AIM_SPEED = 12.0f;
+    private static final int MAX_PILLAR = 12;
 
-    private State state = State.IDLE;
+    private enum State { PREPARE, NAVIGATING, PILLARING, BREAKING, CONFIRMING, DESCENDING, PICKUP, FINISHED }
+
+    private State state = State.PREPARE;
     private String result = "SUCCESS";
-    private BlockPos currentTarget = null;
-    private final java.util.Queue<BlockPos> miningQueue = new java.util.LinkedList<>();
-    private final java.util.Set<BlockPos> visited = new java.util.HashSet<>();
+    private String reason = "";
 
-    // Sub-skill for movement
-    private MoveSkill moveSkill;
+    private boolean pickup = true;
+    private String kind = "";
+
+    private final ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+    private BlockPos target;
+    private int total;
+    private int blocksMined;
+    private final List<BlockPos> outOfReach = new ArrayList<>();
+    private final List<String> otherMisses = new ArrayList<>();
+    private final Set<BlockPos> triedSpots = new HashSet<>();
+    private int navFailures;
+    private int breakTicks;
+    private int confirmTicks;
+    private boolean toolChecked;
+
+    private MoveSkill move;
+    private PillarSkill pillar;
+    private MineDownSkill descend;
+    private int pillared;
+    private PickupSkill picker;
+    private String picked = "";
+    private java.util.Map<String, Integer> before = java.util.Map.of();
+    private final List<String> log = new ArrayList<>();
 
     @Override
     public void start(JsonObject params, Minecraft client) {
-        if (params.has("x") && params.has("y") && params.has("z")) {
-            // Robust parsing: use getAsDouble() to handle ints, floats, and numeric strings
-            // like "83.0"
-            int x = (int) params.get("x").getAsDouble();
-            int y = (int) params.get("y").getAsDouble();
-            int z = (int) params.get("z").getAsDouble();
-            BlockPos startPos = new BlockPos(x, y, z);
+        if (!params.has("x") || !params.has("y") || !params.has("z")) {
+            fail("FAILURE_MISSING_ARGS", "mine_block needs x, y and z.");
+            return;
+        }
+        boolean vein = !params.has("vein") || params.get("vein").getAsBoolean();
+        pickup = !params.has("pickup") || params.get("pickup").getAsBoolean();
+        BlockPos start = new BlockPos((int) Math.floor(params.get("x").getAsDouble()),
+                (int) Math.floor(params.get("y").getAsDouble()),
+                (int) Math.floor(params.get("z").getAsDouble()));
+        if (client.player == null || client.level == null) {
+            fail("FAILURE_NO_WORLD", "there is no world to mine in.");
+            return;
+        }
 
-            // Clear previous state
-            miningQueue.clear();
-            visited.clear();
-            currentTarget = null;
-            state = State.IDLE;
-            moveSkill = null;
-            blocksMined = 0;
-
-            client.execute(() -> {
-                if (client.player == null || client.level == null) {
-                    stop(client);
-                    return;
-                }
-
-                BlockState startState = client.level.getBlockState(startPos);
-                String blockName = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(startState.getBlock()).getPath();
-
-                // Determine if we should vein mine
-                boolean isVeinType = blockName.endsWith("_ore") || blockName.endsWith("_log");
-
-                if (isVeinType) {
-                    LOGGER.info("Detected vein type: " + blockName + ". Starting BFS search.");
-                    bfsVein(client, startPos, startState);
-                } else {
-                    miningQueue.add(startPos);
-                }
-
-                LOGGER.info("Queued " + miningQueue.size() + " blocks to mine.");
-                nextTarget(client);
-            });
+        BlockState first = client.level.getBlockState(start);
+        if (first.isAir() || first.getCollisionShape(client.level, start).isEmpty() && !first.getFluidState().isEmpty()) {
+            fail("FAILURE_NOTHING_THERE", "there is nothing to mine at " + Fmt.pos(start) + ".");
+            return;
+        }
+        kind = Hands.id(first);
+        before = com.example.beacraft.utils.Inventories.counts(client.player.getInventory());
+        if (vein && (kind.endsWith("_log") || kind.endsWith("_ore") || kind.endsWith("_stem"))) {
+            String family = family(kind);
+            queue.addAll(VeinSearch.connected(start,
+                    p -> family.equals(family(Hands.id(client.level.getBlockState(p)))), VeinSearch.MAX_BLOCKS));
+            if (queue.size() > 1) {
+                log.add("found " + queue.size() + " connected " + kind);
+            }
         } else {
-            LOGGER.error("MineSkill started without 'x', 'y', or 'z' parameters");
-            result = "FAILURE_MISSING_ARGS";
-            state = State.FINISHED;
+            queue.add(start);
+        }
+        total = queue.size();
+        state = State.PREPARE;
+    }
+
+    /** oak_log and stripped oak belong to one tree; iron_ore and deepslate_iron_ore to one vein. */
+    private static String family(String id) {
+        String s = id.replace("deepslate_", "").replace("stripped_", "");
+        return s.endsWith("_wood") ? s.substring(0, s.length() - 5) + "_log" : s;
+    }
+
+    @Override
+    public void tick(Minecraft client) {
+        if (state == State.FINISHED || client.player == null || client.level == null) {
+            return;
+        }
+        switch (state) {
+            case PREPARE -> prepare(client);
+            case NAVIGATING -> navigate(client);
+            case PILLARING -> pillarUp(client);
+            case BREAKING -> breakTarget(client);
+            case CONFIRMING -> confirm(client);
+            case DESCENDING -> comeDown(client);
+            case PICKUP -> pickUp(client);
+            default -> { }
         }
     }
 
-    private void bfsVein(Minecraft client, BlockPos start, BlockState targetState) {
-        java.util.Queue<BlockPos> searchQ = new java.util.LinkedList<>();
-        searchQ.add(start);
-        visited.add(start);
+    // --- one block at a time --------------------------------------------------
 
-        // Add start to mining queue explicitly
-        miningQueue.add(start);
-
-        int maxBlocks = 200; // Increased limit for large trees/veins
-        int count = 1;
-
-        String targetId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(targetState.getBlock()).getPath();
-        String targetBase = getBaseName(targetId);
-
-        while (!searchQ.isEmpty() && count < maxBlocks) {
-            BlockPos current = searchQ.poll();
-
-            // Expanded search radius to 4 blocks as requested
-            for (int dx = -4; dx <= 4; dx++) {
-                for (int dy = -4; dy <= 4; dy++) {
-                    for (int dz = -4; dz <= 4; dz++) {
-                        if (dx == 0 && dy == 0 && dz == 0)
-                            continue;
-
-                        BlockPos neighbor = current.offset(dx, dy, dz);
-                        if (!visited.contains(neighbor)) {
-                            BlockState nState = client.level.getBlockState(neighbor);
-                            String nId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(nState.getBlock()).getPath();
-
-                            boolean match = false;
-
-                            // Smart Matching Logic
-                            if (targetId.endsWith("_log") && nId.endsWith("_log")) {
-                                // Match wood type (e.g. "oak_log" matches "oak_log")
-                                if (nId.contains(targetBase))
-                                    match = true;
-                            } else if (targetId.endsWith("_ore") && nId.endsWith("_ore")) {
-                                // Match ore type (e.g. "iron_ore" matches "deepslate_iron_ore")
-                                if (nId.contains(targetBase))
-                                    match = true;
-                            } else {
-                                // Strict match fallback
-                                if (nState.getBlock() == targetState.getBlock())
-                                    match = true;
-                            }
-
-                            if (match) {
-                                visited.add(neighbor);
-                                miningQueue.add(neighbor);
-                                searchQ.add(neighbor);
-                                count++;
-                                if (count >= maxBlocks)
-                                    return;
-                            }
-                        }
-                    }
-                }
+    private void prepare(Minecraft client) {
+        Hands.closeContainer(client);
+        if (target == null) {
+            target = queue.poll();
+            navFailures = 0;
+            breakTicks = 0;
+            triedSpots.clear();
+            if (target == null) {
+                afterLastBlock(client);
+                return;
             }
         }
+        BlockState here = client.level.getBlockState(target);
+        if (here.isAir()) {
+            target = null; // gone already: somebody else, or it fell
+            return;
+        }
+
+        if (!toolChecked) {
+            toolChecked = true;
+            // a block cleared out of a path is not being harvested: bare hands will do
+            if (pickup && !Hands.canHarvest(client.player.getInventory(), here)) {
+                String needs = Hands.weakestHarvester(here);
+                fail("FAILURE_WRONG_TOOL", kind + " needs " + (needs != null ? "a " + needs + " or better" : "a proper tool")
+                        + " to drop anything, and you carry none.");
+                return;
+            }
+        }
+        if (here.getDestroyProgress(client.player, client.level, target) <= 0.0f) {
+            otherMisses.add(Hands.id(here) + " at " + Fmt.pos(target) + " cannot be broken");
+            target = null;
+            return;
+        }
+
+        if (inReach(client, target)) {
+            Hands.hold(client, Hands.bestToolSlot(client.player.getInventory(), here));
+            breakTicks = 0;
+            state = State.BREAKING;
+            return;
+        }
+
+        WorldOracle world = new MinecraftWorldOracle(client);
+        for (BlockPos spot : StandingSpots.around(target, world, StandingSpots.REACH, client.player.blockPosition())) {
+            if (!triedSpots.contains(spot)) {
+                walkTo(client, spot);
+                return;
+            }
+        }
+        if (pillared == 0 && tryPillar(client, world)) {
+            return;
+        }
+        outOfReach.add(target);
+        log.add(Hands.id(here) + " at " + Fmt.pos(target) + " is out of reach from anywhere she can stand");
+        target = null;
     }
 
-    private String getBaseName(String id) {
-        // "deepslate_diamond_ore" -> "diamond"
-        // "oak_log" -> "oak"
-        String s = id.replace("deepslate_", "");
-        if (s.endsWith("_ore"))
-            return s.substring(0, s.length() - 4);
-        if (s.endsWith("_log"))
-            return s.substring(0, s.length() - 4);
-        return s;
+    private void walkTo(Minecraft client, BlockPos spot) {
+        move = new MoveSkill();
+        JsonObject p = new JsonObject();
+        p.addProperty("x", spot.getX());
+        p.addProperty("y", spot.getY());
+        p.addProperty("z", spot.getZ());
+        p.addProperty("allowPillaring", false);
+        p.addProperty("allowBridging", false);
+        move.start(p, client);
+        triedSpots.add(spot);
+        state = State.NAVIGATING;
     }
 
-    private int blocksMined = 0;
+    private void navigate(Minecraft client) {
+        move.tick(client);
+        if (!move.isFinished()) {
+            return;
+        }
+        move = null;
+        if (!inReach(client, target)) {
+            navFailures++;
+            log.add("could not get within reach of " + Fmt.pos(target) + " (try " + navFailures + ")");
+            if (navFailures >= MAX_NAV_FAILURES) {
+                outOfReach.add(target);
+                target = null;
+            }
+        }
+        state = State.PREPARE;
+    }
+
+    /**
+     * The top of a tree out of reach from the ground: stand under it, pillar
+     * up, mine from there, and dig the pillar back up afterwards.
+     */
+    private boolean tryPillar(Minecraft client, WorldOracle world) {
+        BlockPos feet = client.player.blockPosition();
+        if (target.getY() <= feet.getY() + 2 || !hasPillarBlocks(client.player.getInventory())) {
+            return false;
+        }
+        // the column under the block, where the lower logs used to be
+        BlockPos base = null;
+        for (BlockPos p = target.below(); p.getY() > target.getY() - 16; p = p.below()) {
+            if (world.isSolid(p)) {
+                base = p.above();
+                break;
+            }
+        }
+        if (base == null || !StandingSpots.standable(base, world)) {
+            return false;
+        }
+        if (!feet.equals(base)) {
+            if (triedSpots.contains(base)) {
+                return false;
+            }
+            walkTo(client, base); // over to the column first, then up
+            return true;
+        }
+        int height = target.getY() - base.getY() - 2;
+        if (height < 1 || height > MAX_PILLAR) {
+            return false;
+        }
+        pillar = new PillarSkill();
+        JsonObject p = new JsonObject();
+        p.addProperty("height", height);
+        pillar.start(p, client);
+        pillared = height;
+        log.add("pillared " + height + " up at " + Fmt.pos(base) + " to reach " + Fmt.pos(target));
+        state = State.PILLARING;
+        return true;
+    }
+
+    private static boolean hasPillarBlocks(Inventory inv) {
+        for (int i = 0; i < Hands.SLOTS; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.getItem() instanceof BlockItem bi && bi.getBlock().defaultBlockState().canOcclude()
+                    && !(bi.getBlock() instanceof FallingBlock)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void pillarUp(Minecraft client) {
+        pillar.tick(client);
+        if (!pillar.isFinished()) {
+            return;
+        }
+        if (!"SUCCESS".equals(pillar.getResult())) {
+            log.add("the pillar stopped short: " + pillar.getResult());
+        }
+        pillar = null;
+        state = State.PREPARE;
+    }
+
+    private void breakTarget(Minecraft client) {
+        BlockState now = client.level.getBlockState(target);
+        if (now.isAir()) {
+            confirmTicks = CONFIRM_TICKS;
+            state = State.CONFIRMING;
+            return;
+        }
+        if (++breakTicks > MAX_BREAK_TICKS) {
+            client.gameMode.stopDestroyBlock();
+            otherMisses.add(Hands.id(now) + " at " + Fmt.pos(target) + " did not break in "
+                    + (MAX_BREAK_TICKS / 20) + " s");
+            target = null;
+            state = State.PREPARE;
+            return;
+        }
+        if (!inReach(client, target)) {
+            client.gameMode.stopDestroyBlock();
+            state = State.PREPARE; // pushed away, or fell: back into reach first
+            return;
+        }
+
+        Vec3 eyes = client.player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(target);
+        Direction face = faceTowards(center, eyes);
+        Vec3 aim = center.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+        double dx = aim.x - eyes.x;
+        double dy = aim.y - eyes.y;
+        double dz = aim.z - eyes.z;
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+        client.player.setYRot(RotationUtils.smoothAngle(client.player.getYRot(), yaw, AIM_SPEED));
+        client.player.setXRot(RotationUtils.smoothAngle(client.player.getXRot(), pitch, AIM_SPEED));
+
+        // the game mode, not the attack key: vanilla only honours a held attack
+        // key while the window has the mouse grabbed and no screen is open
+        if (client.gameMode.continueDestroyBlock(target, face)) {
+            client.player.swing(InteractionHand.MAIN_HAND);
+        }
+    }
+
+    private void confirm(Minecraft client) {
+        if (!client.level.getBlockState(target).isAir()) {
+            log.add("the server put " + Fmt.pos(target) + " back; trying again");
+            breakTicks = 0;
+            state = State.BREAKING;
+            return;
+        }
+        if (--confirmTicks > 0) {
+            return;
+        }
+        blocksMined++;
+        log.add("broke " + kind + " at " + Fmt.pos(target) + " standing at " + Fmt.pos(client.player.blockPosition()));
+        target = null;
+        state = State.PREPARE;
+    }
+
+    private void afterLastBlock(Minecraft client) {
+        client.gameMode.stopDestroyBlock();
+        if (pillared > 0 && descend == null) {
+            descend = new MineDownSkill();
+            JsonObject p = new JsonObject();
+            p.addProperty("depth", pillared);
+            descend.start(p, client);
+            state = State.DESCENDING;
+            return;
+        }
+        if (pickup && blocksMined > 0 && picker == null) {
+            picker = new PickupSkill();
+            picker.start(new JsonObject(), client);
+            state = State.PICKUP;
+            return;
+        }
+        conclude(client);
+    }
+
+    private void comeDown(Minecraft client) {
+        descend.tick(client);
+        if (!descend.isFinished()) {
+            return;
+        }
+        log.add("SUCCESS".equals(descend.getResult()) ? "dug back down the pillar"
+                : "could not dig back down the pillar (" + descend.getResult() + ")");
+        pillared = 0;
+        state = State.PREPARE;
+    }
+
+    private void pickUp(Minecraft client) {
+        picker.tick(client);
+        if (!picker.isFinished()) {
+            return;
+        }
+        log.addAll(picker.log());
+        conclude(client);
+    }
+
+    private void conclude(Minecraft client) {
+        // what she carries now against what she carried before: pickup alone misses
+        // the drops that flew into her inventory while she was still mining
+        picked = client.player == null ? "" : com.example.beacraft.utils.Inventories.describe(
+                com.example.beacraft.utils.Inventories.gained(before,
+                        com.example.beacraft.utils.Inventories.counts(client.player.getInventory())));
+        picked = picked.isEmpty() ? (blocksMined > 0 ? "nothing reached the inventory" : "") : "now carrying " + picked + " more";
+        List<String> parts = new ArrayList<>();
+        if (blocksMined > 0) {
+            parts.add("mined " + blocksMined + (total > 1 ? " of " + total : "") + " " + kind);
+        }
+        if (!picked.isEmpty()) {
+            parts.add(picked);
+        }
+        if (!outOfReach.isEmpty()) {
+            parts.add(outOfReach.size() + " left out of reach at " + positions(outOfReach));
+        }
+        parts.addAll(otherMisses);
+        if (blocksMined == 0) {
+            result = !outOfReach.isEmpty() && otherMisses.isEmpty() ? "FAILURE_UNREACHABLE" : "FAILURE_NOTHING_MINED";
+            if (parts.isEmpty()) {
+                parts.add("nothing was mined");
+            }
+        }
+        reason = String.join("; ", parts) + ".";
+        state = State.FINISHED;
+        LOGGER.info("mine_block: " + reason);
+    }
+
+    // --- helpers ----------------------------------------------------------------
+
+    private static boolean inReach(Minecraft client, BlockPos pos) {
+        return client.player.isWithinBlockInteractionRange(pos, 0.0);
+    }
+
+    /** The face of the block that points at her eyes: the one a player would hit. */
+    static Direction faceTowards(Vec3 center, Vec3 eyes) {
+        double vx = eyes.x - center.x;
+        double vy = eyes.y - center.y;
+        double vz = eyes.z - center.z;
+        double ax = Math.abs(vx);
+        double ay = Math.abs(vy);
+        double az = Math.abs(vz);
+        if (ax > ay && ax > az) {
+            return vx > 0 ? Direction.EAST : Direction.WEST;
+        }
+        if (ay > ax && ay > az) {
+            return vy > 0 ? Direction.UP : Direction.DOWN;
+        }
+        return vz > 0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
+    private static String positions(List<BlockPos> list) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < Math.min(4, list.size()); i++) {
+            out.add(Fmt.pos(list.get(i)));
+        }
+        return String.join(", ", out) + (list.size() > 4 ? " …" : "");
+    }
+
+    private void fail(String code, String why) {
+        result = code;
+        reason = why;
+        state = State.FINISHED;
+        LOGGER.info("mine_block: " + why);
+    }
 
     public int getBlocksMined() {
         return blocksMined;
     }
 
-    private void nextTarget(Minecraft client) {
-        if (miningQueue.isEmpty()) {
-            stop(client);
-            LOGGER.info("Mining sequence complete.");
-            return;
-        }
-
-        currentTarget = miningQueue.poll();
-        LOGGER.info("Mining next target: " + currentTarget);
-
-        // Reset sub-skill
-        if (moveSkill != null) {
-            moveSkill.stop(client);
-            moveSkill = null;
-        }
-
-        // Determine if we need to navigate or can mine directly
-        // We will do this check in tick() to keep it dynamic, but initially set to
-        // MINING or NAVIGATING logic
-        state = State.MINING; // Tentative, tick checks distance
-
-        // Auto-equip tool for new target
-        client.execute(() -> {
-            if (client.player == null || client.level == null)
-                return;
-            BlockState state = client.level.getBlockState(currentTarget);
-            if (!state.isAir()) {
-                int bestSlot = -1;
-                float bestSpeed = 1.0f;
-                for (int i = 0; i < 9; i++) {
-                    ItemStack stack = client.player.getInventory().getItem(i);
-                    float speed = stack.getDestroySpeed(state);
-                    if (speed > bestSpeed) {
-                        bestSpeed = speed;
-                        bestSlot = i;
-                    }
-                }
-                if (bestSlot != -1) {
-                    client.player.getInventory().setSelectedSlot(bestSlot);
-                }
-            }
-        });
-    }
-
     @Override
     public void stop(Minecraft client) {
-        state = State.FINISHED;
-        currentTarget = null;
-        miningQueue.clear();
-        visited.clear();
-        if (moveSkill != null) {
-            moveSkill.stop(client);
-            moveSkill = null;
+        if (move != null) {
+            move.stop(client);
+            move = null;
+        }
+        if (pillar != null) {
+            pillar.stop(client);
+            pillar = null;
+        }
+        if (descend != null && !descend.isFinished()) {
+            descend.stop(client);
+        }
+        if (picker != null && !picker.isFinished()) {
+            picker.stop(client);
+        }
+        if (client.gameMode != null) {
+            client.gameMode.stopDestroyBlock();
         }
         if (client.options != null) {
             client.options.keyAttack.setDown(false);
             client.options.keyUp.setDown(false);
             client.options.keyJump.setDown(false);
         }
-    }
-
-    @Override
-    public void tick(Minecraft client) {
-        if (state == State.FINISHED || currentTarget == null || client.player == null)
-            return;
-
-        // Verify target is still valid (not air already - maybe broken by someone else
-        // or lag)
-        if (client.level.getBlockState(currentTarget).isAir()) {
-            // Stop attacking just in case
-            client.options.keyAttack.setDown(false);
-
-            // Increment count as we successfully cleared it (or it's gone)
-            blocksMined++;
-            LOGGER.info("[MineSkill] Block broken! Total mined this run: " + blocksMined);
-
-            nextTarget(client);
-            return;
+        if (state != State.FINISHED && reason.isEmpty()) {
+            reason = "stopped after mining " + blocksMined + " " + kind;
         }
-
-        double distanceSq = client.player.position().distanceToSqr(Vec3.atCenterOf(currentTarget));
-
-        // Logical flow:
-        // 1. If we are navigating, tick the move skill.
-        // 2. If move skill finishes, check distance. If close, switch to MINING. If
-        // fail, abort or skip?
-        // 3. If we are MINING but target is far, switch to NAVIGATING.
-
-        // Reach distance check (4.5 blocks is safe survival reach)
-        boolean inReach = distanceSq <= (4.5 * 4.5);
-
-        if (state == State.NAVIGATING) {
-            if (moveSkill != null) {
-                moveSkill.tick(client);
-                if (moveSkill.isFinished()) {
-                    LOGGER.info("Navigation finished. Switching to mining check.");
-                    moveSkill = null;
-                    state = State.MINING;
-                    // Stop any residual movement keys
-                    client.options.keyUp.setDown(false);
-                    client.options.keyJump.setDown(false);
-                }
-            } else {
-                // Should not happen, but recover
-                state = State.MINING;
-            }
-            return;
-        }
-
-        if (!inReach) {
-            LOGGER.info("Target too far (" + Math.sqrt(distanceSq) + "m). Calculating path...");
-
-            BlockPos standPos = getBestStandingPosition(currentTarget, client);
-            if (standPos == null) {
-                LOGGER.warn("Could not find standing position for mining " + currentTarget + ". Skipping.");
-                nextTarget(client);
-                return;
-            }
-
-            LOGGER.info("Navigating to " + standPos);
-            moveSkill = new MoveSkill();
-            JsonObject p = new JsonObject();
-            p.addProperty("x", standPos.getX());
-            p.addProperty("y", standPos.getY());
-            p.addProperty("z", standPos.getZ());
-            // Enable pillaring/bridging for accessing hard ore
-            p.addProperty("allowPillaring", false);
-            p.addProperty("allowBridging", false);
-
-            moveSkill.start(p, client);
-            state = State.NAVIGATING;
-            return;
-        }
-
-        // --- MINING BEHAVIOR (Close enough) ---
-        state = State.MINING; // Ensure state
-
-        // 1. Look at block
-        // 1. Look at block with SMOOTHING
-        // 1. Look at block with SMOOTHING & NOISE (Human-like)
-        long time = System.currentTimeMillis();
-        // Reduced noise (0.05)
-        double noiseX = Math.sin(time / 800.0) * 0.05;
-        double noiseY = Math.cos(time / 600.0) * 0.05;
-
-        Vec3 pPos = client.player.position();
-        Vec3 eyes = pPos.add(0, client.player.getEyeHeight(client.player.getPose()), 0);
-
-        // Determine visible face center
-        // Heuristic: Find center of face normal that opposes the look vector (roughly)
-        // Or simply: Closest face center.
-        double tx = currentTarget.getX() + 0.5;
-        double ty = currentTarget.getY() + 0.5;
-        double tz = currentTarget.getZ() + 0.5;
-
-        double vecX = eyes.x - tx;
-        double vecY = eyes.y - ty;
-        double vecZ = eyes.z - tz;
-
-        // Find dominant axis of the vector FROM block TO player
-        double ax = Math.abs(vecX);
-        double ay = Math.abs(vecY);
-        double az = Math.abs(vecZ);
-
-        // Determine face offset based on dominant axis
-        // If Player is East of Block (vecX > 0), we see the East face (x=1 from
-        // origin). Wait.
-        // Block is at [X, X+1]. Center X+0.5. Player at X+5.
-        // Vector Block->Player is (+, ...).
-        // So we see the Face at X+1 (East).
-        // If Player is West (vecX < 0), we see Face at X (West).
-
-        // Refinement: Start at center, project to surface.
-        // But we want "Center of Face".
-
-        double faceX = tx;
-        double faceY = ty;
-        double faceZ = tz;
-
-        if (ax > ay && ax > az) {
-            // X dominant
-            if (vecX > 0)
-                faceX += 0.5; // East Face
-            else
-                faceX -= 0.5; // West Face
-        } else if (ay > ax && ay > az) {
-            // Y dominant
-            if (vecY > 0)
-                faceY += 0.5; // Top Face
-            else
-                faceY -= 0.5; // Bottom Face
-        } else {
-            // Z dominant
-            if (vecZ > 0)
-                faceZ += 0.5; // South Face
-            else
-                faceZ -= 0.5; // North Face
-        }
-
-        // Apply noise to this FACE CENTER
-        double targetX = faceX + noiseX;
-        double targetY = faceY + noiseY;
-        double targetZ = faceZ + noiseX; // recycle noiseX for Z
-
-        double dx = targetX - pPos.x;
-        double dy = targetY - eyes.y;
-        double dz = targetZ - pPos.z;
-
-        double dist2d = Math.sqrt(dx * dx + dz * dz);
-
-        float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
-        float targetPitch = (float) -Math.toDegrees(Math.atan2(dy, dist2d));
-
-        float currentYaw = client.player.getYRot();
-        // Slower smoothing for mining (Focusing) -> 8.0f
-        client.player.setYRot(com.example.beacraft.utils.RotationUtils.smoothAngle(currentYaw, targetYaw, 8.0f));
-
-        float currentPitch = client.player.getXRot();
-        client.player.setXRot(com.example.beacraft.utils.RotationUtils.smoothAngle(currentPitch, targetPitch, 8.0f));
-
-        client.options.keyAttack.setDown(true);
-
-        // Note: We don't check for break completion here explicitly because the top
-        // check handles it
-    }
-
-    private BlockPos getBestStandingPosition(BlockPos target, Minecraft client) {
-        // Try simple neighbors first (NSWE)
-        BlockPos[] neighbors = {
-                target.north(), target.south(), target.east(), target.west(),
-                target.north().above(), target.south().above(), target.east().above(), target.west().above(),
-                target.north().below(), target.south().below(), target.east().below(), target.west().below()
-        };
-
-        BlockPos best = null;
-        double minDst = Double.MAX_VALUE;
-        Vec3 pPos = client.player.position();
-
-        for (BlockPos p : neighbors) {
-            // Check if p is passable (air) and p.up is passable
-            if (isPassable(p, client) && isPassable(p.above(), client)) {
-                // Ideally check if p.down is solid (so we don't fall), but MoveSkill handles
-                // bridging/falling maybe?
-                // Let's prefer solid ground.
-                boolean hasGround = isSolid(p.below(), client);
-
-                // Penalize non-ground spots slightly or rely on MoveSkill to bridge?
-                // For simplicity, let's just pick closest valid air spot. MoveSkill will figure
-                // out how to get there.
-
-                // NOTE: If we pick a spot in mid-air, MoveSkill might try to bridge or fail.
-                // It's safer to pick a spot supported by something.
-
-                if (hasGround) {
-                    double d = p.distToCenterSqr(pPos.x, pPos.y, pPos.z);
-                    if (d < minDst) {
-                        minDst = d;
-                        best = p;
-                    }
-                }
-            }
-        }
-
-        // Fallback: if no ground spot found, maybe we are just close enough to mine
-        // from a slightly further or higher spot?
-        // Or maybe just return a passable spot and hope for the best (bridging).
-        if (best == null) {
-            for (BlockPos p : neighbors) {
-                if (isPassable(p, client) && isPassable(p.above(), client)) {
-                    double d = p.distToCenterSqr(pPos.x, pPos.y, pPos.z);
-                    if (d < minDst) {
-                        minDst = d;
-                        best = p;
-                    }
-                }
-            }
-        }
-
-        return best;
-    }
-
-    private boolean isPassable(BlockPos pos, Minecraft client) {
-        BlockState s = client.level.getBlockState(pos);
-        return s.getCollisionShape(client.level, pos).isEmpty();
-    }
-
-    private boolean isSolid(BlockPos pos, Minecraft client) {
-        BlockState s = client.level.getBlockState(pos);
-        return !s.getCollisionShape(client.level, pos).isEmpty();
+        state = State.FINISHED;
     }
 
     @Override
@@ -451,15 +491,32 @@ public class MineSkill implements Skill {
         return state == State.FINISHED;
     }
 
+    @Override
     public String getResult() {
         return result;
+    }
+
+    @Override
+    public String message() {
+        return reason;
+    }
+
+    @Override
+    public List<String> log() {
+        return log;
+    }
+
+    @Override
+    public String describeProgress() {
+        String where = target != null ? " at " + Fmt.pos(target) : "";
+        return "mining " + kind + where + ", " + blocksMined + " of " + total + " done";
     }
 
     @Override
     public JsonObject getFeedback() {
         JsonObject json = new JsonObject();
         json.addProperty("blocks_mined", blocksMined);
-        json.addProperty("message", "Mining sequence finished. Mined: " + blocksMined);
+        json.addProperty("message", reason);
         return json;
     }
 }

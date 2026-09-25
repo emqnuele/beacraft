@@ -1,6 +1,7 @@
 package com.example.beacraft.skills;
 
 import net.minecraft.core.registries.BuiltInRegistries;
+import com.example.beacraft.utils.Hands;
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.Minecraft;
@@ -21,6 +22,16 @@ public class EatSkill implements Skill {
     private int eatTimer = 0;
     private int step = 0;
     private String result = "SUCCESS";
+    // eating on her own never picks food that hurts; asked to, she eats what she is told
+    private final boolean reflex;
+
+    public EatSkill() {
+        this(false);
+    }
+
+    public EatSkill(boolean reflex) {
+        this.reflex = reflex;
+    }
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -45,7 +56,7 @@ public class EatSkill implements Skill {
         try {
             switch (step) {
                 case 0: // Find best food
-                    int bestFoodSlot = findBestFoodSlot(client);
+                    int bestFoodSlot = findBestFoodSlot(client, reflex);
 
                     if (bestFoodSlot == -1) {
                         LOGGER.warn("No suitable food found in inventory.");
@@ -115,12 +126,12 @@ public class EatSkill implements Skill {
         }
     }
 
-    /** Is there anything she would eat in her inventory? */
+    /** Is there anything she would eat on her own in her inventory? */
     public static boolean hasFood(Minecraft client) {
-        return client.player != null && findBestFoodSlot(client) != -1;
+        return client.player != null && findBestFoodSlot(client, true) != -1;
     }
 
-    private static int findBestFoodSlot(Minecraft client) {
+    private static int findBestFoodSlot(Minecraft client, boolean reflex) {
         int bestSlot = -1;
         int bestScore = -1;
 
@@ -144,6 +155,9 @@ public class EatSkill implements Skill {
                 continue;
             }
 
+            if (reflex && com.example.beacraft.utils.Reflexes.isBannedFood(Hands.id(stack))) {
+                continue;
+            }
             int score = getFoodScore(stack);
             if (score > bestScore) {
                 bestScore = score;

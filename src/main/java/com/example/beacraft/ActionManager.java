@@ -30,7 +30,7 @@ public class ActionManager {
             "find_block", "pillar_up", "mine_down", "bridge", "craft_item", "use_block",
             "smelt_item", "store_item", "retrieve_item", "equip_item", "discard_item",
             "eat_food", "attack_entity", "check_death_log", "request_screenshot", "chat",
-            "goto_player", "follow_player", "give_item")));
+            "goto_player", "follow_player", "give_item", "pickup_items")));
 
     /**
      * Actions that only read, speak or turn the head. They run next to whatever
@@ -60,6 +60,8 @@ public class ActionManager {
     // what a compound skill is doing right now (find_block walking, then mining);
     // the stuck watchdog reads this, the answer keeps the action's own name
     private static String currentPhase = null;
+    // ticks the current skill has run, for the watchdog
+    private static int ticksRunning = 0;
 
     private static final class SideTask {
         final String action;
@@ -124,6 +126,7 @@ public class ActionManager {
         currentRequestId = null;
         currentReflex = reflex;
         currentPhase = null;
+        ticksRunning = 0;
         broadcast(Protocol.reflex(reflex, "started", what, interruptedId));
         skill.start(params, Minecraft.getInstance());
     }
@@ -186,6 +189,7 @@ public class ActionManager {
             currentRequestId = requestId;
             currentReflex = null;
             currentPhase = null;
+            ticksRunning = 0;
             currentSkill.start(params, Minecraft.getInstance());
 
         } catch (Exception e) {
@@ -242,6 +246,8 @@ public class ActionManager {
                 return new FollowSkill();
             case "give_item":
                 return new GiveSkill();
+            case "pickup_items":
+                return new PickupSkill();
             case "stop_moving":
                 // answered before any skill is made: it stops, it does not start
                 return null;
@@ -379,6 +385,9 @@ public class ActionManager {
 
             Skill skill = currentSkill;
             skill.tick(client);
+            if (skill == currentSkill && !skill.isFinished() && overBudget()) {
+                expire(client);
+            }
             // the tick itself may have handed the body to someone else
             if (skill == currentSkill && skill.isFinished()) {
                 LOGGER.info("Skill " + skill.getClass().getSimpleName() + " finished. Result: " + skill.getResult());
@@ -408,6 +417,40 @@ public class ActionManager {
         if (currentSkill == null && sideTasks.isEmpty()) {
             // Passive Idle Behavior
             handleIdle(client);
+        }
+    }
+
+    private static boolean overBudget() {
+        int budget = com.example.beacraft.utils.Budgets.ticks(
+                currentReflex != null ? "reflex_" + currentReflex : currentActionName);
+        return budget > 0 && ++ticksRunning > budget;
+    }
+
+    /**
+     * The action ran past its budget: stop it and say what it was doing. The
+     * agent's own wait is longer, so this answer always reaches it.
+     */
+    private static void expire(Minecraft client) {
+        Skill skill = currentSkill;
+        String action = currentActionName;
+        String requestId = currentRequestId;
+        String reflex = currentReflex;
+        int seconds = com.example.beacraft.utils.Budgets.seconds(reflex != null ? "reflex_" + reflex : action);
+        currentSkill = null;
+        currentActionName = "idle";
+        currentRequestId = null;
+        currentReflex = null;
+        currentPhase = null;
+        skill.stop(client);
+        String progress = skill.describeProgress();
+        String doing = progress.isBlank() ? skill.message() : progress;
+        String why = "gave up after " + seconds + " s" + (doing.isBlank() ? "" : ": " + doing);
+        LOGGER.warn(action + " " + why);
+        if (requestId != null) {
+            broadcast(Protocol.finished(action, requestId, "FAILURE_TIMEOUT", why, skill.log(), skill.getFeedback(),
+                    null));
+        } else if (reflex != null) {
+            broadcast(Protocol.reflex(reflex, "finished", reflex + " " + why, null));
         }
     }
 

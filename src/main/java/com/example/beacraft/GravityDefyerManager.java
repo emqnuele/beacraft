@@ -1,6 +1,5 @@
 package com.example.beacraft;
 
-import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.Items;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
@@ -104,8 +103,8 @@ public class GravityDefyerManager {
     private static void performClutch(Minecraft client) {
         currentState = State.WAITING_FOR_LANDING;
 
-        // 1. Interrupt EVERYTHING (Silently, we send our own alert)
-        ActionManager.stop(true);
+        String interrupted = ActionManager.getCurrentRequestId();
+        ActionManager.interruptAll("clutch: falling");
 
         // 2. Prepare Match
         // Force Pitch 90 (Look Down)
@@ -123,8 +122,9 @@ public class GravityDefyerManager {
         client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
         client.player.swing(InteractionHand.MAIN_HAND);
 
-        // Send Notification
-        notifyServer(client, true, false);
+        ActionManager.broadcast(com.example.beacraft.Protocol.reflex("clutch", "started",
+                "falling " + com.example.beacraft.utils.Fmt.num(maxFallDist) + " blocks: placing water to land in",
+                interrupted));
     }
 
     private static void pickupWater(Minecraft client) {
@@ -147,7 +147,7 @@ public class GravityDefyerManager {
             client.getConnection().send(new ServerboundSetCarriedItemPacket(originalSlot));
         }
 
-        notifyServer(client, true, true);
+        ActionManager.reportReflex("clutch", "landed in the water and picked the bucket back up", null);
         currentState = State.IDLE;
     }
 
@@ -169,21 +169,5 @@ public class GravityDefyerManager {
                 ClipContext.Block.COLLIDER,
                 ClipContext.Fluid.NONE,
                 client.player));
-    }
-
-    private static void notifyServer(Minecraft client, boolean success, boolean recovered) {
-        JsonObject alert = new JsonObject();
-        alert.addProperty("status", "INTERRUPTED");
-        alert.addProperty("reason", "Gravity Clutch Performed");
-
-        JsonObject event = new JsonObject();
-        event.addProperty("type", "water_bucket_clutch_performed");
-        event.addProperty("fall_distance", maxFallDist);
-        event.addProperty("success", success);
-        event.addProperty("water_recovered", recovered);
-
-        alert.add("event", event);
-
-        ActionManager.broadcast(alert.toString());
     }
 }

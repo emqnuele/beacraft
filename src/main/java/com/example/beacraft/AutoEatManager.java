@@ -35,10 +35,15 @@ public class AutoEatManager {
         if (client.player.getFoodData().getFoodLevel() < 20) {
             // We are hungry and doing nothing.
             // Let's eat!
-            LOGGER.info("AutoEat: Hunger detected (" + client.player.getFoodData().getFoodLevel()
-                    + "/20). Starting EatSkill.");
+            // with nothing edible this fired every five seconds and failed every time
+            if (!EatSkill.hasFood(client)) {
+                return;
+            }
+            int food = client.player.getFoodData().getFoodLevel();
+            LOGGER.info("AutoEat: Hunger detected (" + food + "/20). Starting EatSkill.");
 
-            ActionManager.startSkill(new EatSkill(), new JsonObject());
+            ActionManager.startReflex("eat", new EatSkill(), new JsonObject(), "eat",
+                    "eating: food was " + food + "/20");
 
             // Set cooldown to prevent spam if EatSkill fails instantly (e.g. no food)
             cooldown = 100; // 5 seconds

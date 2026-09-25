@@ -45,18 +45,10 @@ public class DeathManager {
                     LOGGER.info("Death Detected! Initializing Black AABB Snapshot...");
                     snapshot(client);
 
-                    // 1. Notify LLM Immediately
-                    JsonObject alert = new JsonObject();
-                    alert.addProperty("status", "INTERRUPTED");
-                    alert.addProperty("reason", "Death Detected");
-                    JsonObject event = new JsonObject();
-                    event.addProperty("type", "death_detected");
-                    event.addProperty("timestamp", System.currentTimeMillis() / 1000L);
-                    alert.add("event", event);
-                    ActionManager.broadcast(alert.toString());
-
-                    // Reset Mod State (Silently)
-                    ActionManager.stop(true);
+                    String interrupted = ActionManager.getCurrentRequestId();
+                    ActionManager.interruptAll("death");
+                    ActionManager.broadcast(Protocol.reflex("respawn", "started",
+                            "died to " + lastKiller + " at " + where(lastDeathPos) + "; respawning", interrupted));
                     currentState = State.DEAD_WAITING;
                     timer = 80; // 4 seconds (20 tps * 4)
                 }
@@ -78,6 +70,8 @@ public class DeathManager {
                 if (client.player.isAlive() && client.player.getHealth() > 0) {
                     LOGGER.info("Respawn confirmed. Sending Death Report.");
                     broadcastDeathEvent(client);
+                    ActionManager.reportReflex("respawn",
+                            "respawned at " + where(client.player.position()), null);
                     currentState = State.ALIVE;
                 }
                 break;
@@ -163,13 +157,22 @@ public class DeathManager {
         ActionManager.broadcast(json.toString());
     }
 
-    public static String getLastDeathInfo() {
+    /** The last death as a sentence: where, to what, how long ago. */
+    public static String describeLastDeath() {
         if (lastDeathPos == null) {
-            return "{\"error\": \"No death recorded yet.\"}";
+            return "you have not died since the game started";
         }
+        long ago = Math.max(0, System.currentTimeMillis() / 1000L - lastDeathTime);
+        String when = ago < 60 ? ago + " s ago" : (ago / 60) + " min ago";
+        return "you died at " + where(lastDeathPos) + " in " + lastDimension + " to " + lastKiller + ", " + when;
+    }
 
+    /** The same, as data; null when there has been no death. */
+    public static JsonObject lastDeathDetails() {
+        if (lastDeathPos == null) {
+            return null;
+        }
         JsonObject json = new JsonObject();
-        json.addProperty("result", "death_log");
         json.addProperty("timestamp", lastDeathTime);
         json.addProperty("killer", lastKiller);
         json.addProperty("dimension", lastDimension);
@@ -179,7 +182,10 @@ public class DeathManager {
         pos.addProperty("y", lastDeathPos.y);
         pos.addProperty("z", lastDeathPos.z);
         json.add("coordinates", pos);
+        return json;
+    }
 
-        return json.toString();
+    private static String where(Vec3 p) {
+        return com.example.beacraft.utils.Fmt.pos((int) Math.floor(p.x), (int) Math.floor(p.y), (int) Math.floor(p.z));
     }
 }

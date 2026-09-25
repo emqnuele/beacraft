@@ -115,7 +115,12 @@ public class EatSkill implements Skill {
         }
     }
 
-    private int findBestFoodSlot(Minecraft client) {
+    /** Is there anything she would eat in her inventory? */
+    public static boolean hasFood(Minecraft client) {
+        return client.player != null && findBestFoodSlot(client) != -1;
+    }
+
+    private static int findBestFoodSlot(Minecraft client) {
         int bestSlot = -1;
         int bestScore = -1;
 
@@ -148,7 +153,7 @@ public class EatSkill implements Skill {
         return bestSlot;
     }
 
-    private int getFoodScore(ItemStack stack) {
+    private static int getFoodScore(ItemStack stack) {
         Item item = stack.getItem();
         String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(item).toString();
 
@@ -209,7 +214,8 @@ public class EatSkill implements Skill {
     @Override
     public JsonObject getFeedback() {
         JsonObject json = new JsonObject();
-        json.addProperty("message", "Finished eating");
+        json.addProperty("message", result.equals("SUCCESS") ? "finished eating"
+                : result.equals("FAILURE_NO_FOOD") ? "there is nothing to eat" : "could not eat (" + result + ")");
         return json;
     }
 }

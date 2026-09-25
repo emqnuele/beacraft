@@ -1,7 +1,10 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.Protocol;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+
+import java.util.List;
 
 public interface Skill {
     void start(JsonObject params, Minecraft client);
@@ -18,5 +21,15 @@ public interface Skill {
 
     default String getResult() {
         return "SUCCESS";
+    }
+
+    /** One plain sentence on how it went: the part of the answer the agent reads first. */
+    default String message() {
+        return Protocol.messageOf(getFeedback());
+    }
+
+    /** What it did, step by step, so a failure explains itself. */
+    default List<String> log() {
+        return List.of();
     }
 }

@@ -84,7 +84,7 @@ public class FindSkill implements Skill {
         // Initialize Passive Tracker
         this.tracker = new com.example.beacraft.utils.InventoryTracker(client, searchQuery, targetCount);
 
-        ActionManager.updateCurrentAction("find_block");
+        ActionManager.updatePhase("find_block");
         LOGGER.info("Started searching for: " + searchQuery + " (Radius: " + maxRadius + ", MaxCount: " + targetCount
                 + ")");
         LOGGER.info("Initial Inventory Count for '" + searchQuery + "': " + tracker.getInitialCount());
@@ -114,7 +114,7 @@ public class FindSkill implements Skill {
 
         switch (state) {
             case SEARCHING:
-                ActionManager.updateCurrentAction("find_block");
+                ActionManager.updatePhase("find_block");
                 performSearchStep(client);
                 break;
 
@@ -195,7 +195,7 @@ public class FindSkill implements Skill {
         }
 
         LOGGER.info("Starting vein mine on target: " + targetBlockPos);
-        ActionManager.updateCurrentAction("mine_block"); // Update status for Watchdog!
+        ActionManager.updatePhase("mine_block"); // Update status for Watchdog!
 
         mineSkill = new MineSkill();
         JsonObject mineParams = new JsonObject();
@@ -339,7 +339,7 @@ public class FindSkill implements Skill {
         moveParams.addProperty("allowPillaring", this.allowPillaring);
         moveParams.addProperty("allowBridging", this.allowBridging);
 
-        ActionManager.updateCurrentAction("move_to"); // Update status!
+        ActionManager.updatePhase("move_to"); // Update status!
 
         moveSkill = new MoveSkill();
         moveSkill.start(moveParams, client);

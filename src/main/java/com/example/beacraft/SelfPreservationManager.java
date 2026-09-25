@@ -232,30 +232,14 @@ public class SelfPreservationManager {
     private static void triggerDefense(Minecraft client, Entity target, float associatedDamage) {
         LOGGER.warn("SelfPreservation: Engaging Emergency Defense -> " + target.getName().getString());
 
-        // 1. JSON Notification (As per User Spec)
-        JsonObject alert = new JsonObject();
-        alert.addProperty("status", "ENGAGED_AUTO_ACTION");
-        alert.addProperty("reason", "Under Attack");
-
-        JsonObject event = new JsonObject();
-        event.addProperty("type", "self_preservation_triggered");
-        event.addProperty("attacker", target.getType().getDescription().getString());
-        event.addProperty("attacker_id", target.getId());
-        event.addProperty("damage_taken", associatedDamage);
-
-        alert.add("event", event);
-        alert.addProperty("current_action", "attack_entity");
-
-        ActionManager.broadcast(alert.toString());
-
-        // 2. Silent Stop + Override
-        // We stop silently first so startSkill doesn't broadcast "INTERRUPTED"
-        ActionManager.stop(true);
-
+        String who = target.getType().getDescription().getString();
         JsonObject params = new JsonObject();
         params.addProperty("target", target.getId());
 
-        // This will start AttackSkill (stop() inside will see null and do nothing)
-        ActionManager.startSkill(new AttackSkill(), params);
+        // the request it cuts short is told so, and the fight is an event: it
+        // used to answer for the walk it replaced, as a success, fifteen blocks short
+        ActionManager.startReflex("defend", new AttackSkill(), params, "self_defence: " + who,
+                "defending against " + who + (associatedDamage > 0
+                        ? " after taking " + com.example.beacraft.utils.Fmt.num(associatedDamage) + " damage" : ""));
     }
 }

@@ -7,7 +7,9 @@ import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -30,12 +32,49 @@ public class ActionManager {
             "eat_food", "attack_entity", "check_death_log", "request_screenshot", "chat",
             "goto_player", "follow_player", "give_item")));
 
+    /**
+     * Actions that only read, speak or turn the head. They run next to whatever
+     * the body is doing and never stop it: her own chat line used to end the walk
+     * she was on.
+     */
+    private static final Set<String> CONCURRENT_ACTIONS = Collections.unmodifiableSet(new LinkedHashSet<>(List.of(
+            "chat", "check_death_log", "request_screenshot", "look_at")));
+
+    // a glance while the body is busy: long enough to be seen, short enough not to steer the walk
+    private static final int SIDE_BUDGET_TICKS = 20;
+
     public static Set<String> knownActions() {
         return KNOWN_ACTIONS;
     }
 
+    public static Set<String> concurrentActions() {
+        return CONCURRENT_ACTIONS;
+    }
+
     private static Skill currentSkill = null;
     private static String currentActionName = "idle";
+    // the agent's request id, echoed on every answer; null while a reflex has the body
+    private static String currentRequestId = null;
+    // which reflex owns the body, when no request does
+    private static String currentReflex = null;
+    // what a compound skill is doing right now (find_block walking, then mining);
+    // the stuck watchdog reads this, the answer keeps the action's own name
+    private static String currentPhase = null;
+
+    private static final class SideTask {
+        final String action;
+        final String id;
+        final Skill skill;
+        int ticks = 0;
+
+        SideTask(String action, String id, Skill skill) {
+            this.action = action;
+            this.id = id;
+            this.skill = skill;
+        }
+    }
+
+    private static final List<SideTask> sideTasks = new ArrayList<>();
 
     public static Skill getCurrentSkill() {
         return currentSkill;
@@ -45,29 +84,58 @@ public class ActionManager {
         return currentActionName != null ? currentActionName : "idle";
     }
 
-    public static void updateCurrentAction(String name) {
-        currentActionName = name;
-        // Optional: Broadcast update immediately?
-        // No, the tick loop sends GamePacket which includes this.
-        // But if we want instant feedback we could.
-        // For now, just updating the state variable is enough for the next GamePacket.
+    /** What the body is doing this moment: the running phase of a compound skill, else the action. */
+    public static String getCurrentPhase() {
+        return currentPhase != null ? currentPhase : getCurrentActionName();
+    }
+
+    public static void updatePhase(String phase) {
+        currentPhase = phase;
+    }
+
+    public static String getCurrentRequestId() {
+        return currentRequestId;
     }
 
     public static boolean isBusy() {
         return currentSkill != null;
     }
 
-    public static void startSkill(Skill newSkill, JsonObject params) {
-        if (newSkill != null) {
-            stop(); // Stop previous
-            LOGGER.info("Starting skill programmatically: " + newSkill.getClass().getSimpleName());
-            currentSkill = newSkill;
-            currentActionName = "programmatic_" + newSkill.getClass().getSimpleName();
-            currentSkill.start(params, Minecraft.getInstance());
-        }
+    /** Is the body doing something the agent asked for (not a reflex, not idle)? */
+    public static boolean isOnRequest() {
+        return currentSkill != null && currentRequestId != null;
+    }
+
+    /**
+     * The body acting on its own: eating, defending itself.
+     *
+     * <p>Whatever request was running is interrupted and told why; the reflex
+     * itself is announced as an event, never as an answer to anything.
+     *
+     * @param why the reason the interrupted request is given
+     * @param what the sentence the agent reads about the reflex
+     */
+    public static void startReflex(String reflex, Skill skill, JsonObject params, String why, String what) {
+        String interruptedId = currentRequestId;
+        interruptAll(why);
+        LOGGER.info("Reflex " + reflex + ": " + what);
+        currentSkill = skill;
+        currentActionName = "reflex_" + reflex;
+        currentRequestId = null;
+        currentReflex = reflex;
+        currentPhase = null;
+        broadcast(Protocol.reflex(reflex, "started", what, interruptedId));
+        skill.start(params, Minecraft.getInstance());
+    }
+
+    /** A reflex that acts in one go (no skill of its own): one event, already over. */
+    public static void reportReflex(String reflex, String what, String interruptedId) {
+        broadcast(Protocol.reflex(reflex, "finished", what, interruptedId));
     }
 
     public static void handleCommand(String message) {
+        String action = "unknown";
+        String requestId = null;
         try {
             if (server == null || !server.hasActiveConnections()) {
                 LOGGER.warn("Ignoring command because automation is disabled (no active WebSocket connection).");
@@ -78,134 +146,153 @@ public class ActionManager {
             if (!json.has("action"))
                 return;
 
-            String action = json.get("action").getAsString();
+            action = json.get("action").getAsString();
+            requestId = json.has("id") && !json.get("id").isJsonNull() ? json.get("id").getAsString() : null;
             JsonObject params = json.has("parameters") ? json.getAsJsonObject("parameters") : new JsonObject();
 
             // checked before stopping anything: an action this build does not
             // have must not also kill the skill that was running
             if (!KNOWN_ACTIONS.contains(action)) {
                 LOGGER.warn("Unknown action: " + action);
-                broadcastFailure(action, "FAILURE_UNKNOWN_ACTION",
+                answer(action, requestId, "FAILURE_UNKNOWN_ACTION",
                         "this build of the mod does not know '" + action + "': it is older than the agent driving it");
                 return;
             }
 
-            LOGGER.info("Executing action: " + action);
+            LOGGER.info("Executing action: " + action + (requestId != null ? " [" + requestId + "]" : ""));
 
-            // Stop previous skill
-            stop();
-
-            Skill newSkill = null;
-
-            switch (action) {
-                case "move_to":
-                    newSkill = new MoveSkill();
-                    break;
-
-                case "stop_moving":
-                    // Algorithm already stopped above.
-                    return;
-
-                case "look_at":
-                    newSkill = new LookSkill();
-                    break;
-
-                case "mine_block":
-                    newSkill = new MineSkill();
-                    break;
-
-                case "place_block":
-                    newSkill = new PlaceSkill();
-                    break;
-
-                case "select_slot":
-                    newSkill = new InventorySkill();
-                    break;
-
-                case "find_block":
-                    newSkill = new FindSkill();
-                    break;
-
-                case "pillar_up":
-                    newSkill = new PillarSkill();
-                    break;
-
-                case "mine_down":
-                    newSkill = new MineDownSkill();
-                    break;
-
-                case "bridge":
-                    newSkill = new BridgeSkill();
-                    break;
-
-                case "craft_item":
-                    newSkill = new CraftingSkill();
-                    break;
-                case "use_block":
-                    newSkill = new InteractBlockSkill();
-                    break;
-                case "smelt_item":
-                    newSkill = new SmeltSkill();
-                    break;
-                case "store_item":
-                    params.addProperty("mode", "store"); // Inject mode
-                    newSkill = new ContainerSkill();
-                    break;
-                case "retrieve_item":
-                    params.addProperty("mode", "retrieve"); // Inject mode
-                    newSkill = new ContainerSkill();
-                    break;
-                case "equip_item":
-                    newSkill = new EquipSkill();
-                    break;
-                case "discard_item":
-                    newSkill = new DiscardSkill();
-                    break;
-                case "eat_food":
-                    newSkill = new EatSkill();
-                    break;
-                case "attack_entity":
-                    newSkill = new AttackSkill();
-                    break;
-                case "check_death_log":
-                    broadcast(DeathManager.getLastDeathInfo());
-                    break;
-                case "request_screenshot":
-                    com.example.beacraft.utils.ScreenshotUtils.captureAndBroadcast(Minecraft.getInstance(),
-                            server);
-                    break;
-                case "chat":
-                    newSkill = new ChatSkill();
-                    break;
-
-                // --- playing WITH people, not just near them ---
-                case "goto_player":
-                    params.addProperty("once", true);
-                    newSkill = new FollowSkill();
-                    break;
-                case "follow_player":
-                    params.addProperty("once", false);
-                    newSkill = new FollowSkill();
-                    break;
-                case "give_item":
-                    newSkill = new GiveSkill();
-                    break;
-
-                default:
-                    // declared in KNOWN_ACTIONS but not wired here: a bug in this file
-                    LOGGER.error("Action '" + action + "' is declared but not implemented.");
-                    broadcastFailure(action, "FAILURE_NOT_IMPLEMENTED", "declared but not wired to a skill");
+            if (CONCURRENT_ACTIONS.contains(action)) {
+                runConcurrent(action, requestId, params);
+                return;
             }
 
-            if (newSkill != null) {
-                currentSkill = newSkill;
-                currentActionName = action;
-                currentSkill.start(params, Minecraft.getInstance());
+            if (action.equals("stop_moving")) {
+                String stopped = interruptAll("stopped by request");
+                answer(action, requestId, "SUCCESS", stopped == null ? "nothing was running" : "stopped " + stopped);
+                return;
             }
+
+            Skill newSkill = create(action, params);
+            if (newSkill == null) {
+                // declared in KNOWN_ACTIONS but not wired here: a bug in this file
+                LOGGER.error("Action '" + action + "' is declared but not implemented.");
+                answer(action, requestId, "FAILURE_NOT_IMPLEMENTED", "declared but not wired to a skill");
+                return;
+            }
+
+            interrupt("replaced by " + action);
+            currentSkill = newSkill;
+            currentActionName = action;
+            currentRequestId = requestId;
+            currentReflex = null;
+            currentPhase = null;
+            currentSkill.start(params, Minecraft.getInstance());
 
         } catch (Exception e) {
-            LOGGER.error("Failed to parse command: " + message, e);
+            LOGGER.error("Failed to run command: " + message, e);
+            answer(action, requestId, "FAILURE_EXCEPTION", "the mod failed to run " + action + ": " + e);
         }
+    }
+
+    private static Skill create(String action, JsonObject params) {
+        switch (action) {
+            case "move_to":
+                return new MoveSkill();
+            case "mine_block":
+                return new MineSkill();
+            case "place_block":
+                return new PlaceSkill();
+            case "select_slot":
+                return new InventorySkill();
+            case "find_block":
+                return new FindSkill();
+            case "pillar_up":
+                return new PillarSkill();
+            case "mine_down":
+                return new MineDownSkill();
+            case "bridge":
+                return new BridgeSkill();
+            case "craft_item":
+                return new CraftingSkill();
+            case "use_block":
+                return new InteractBlockSkill();
+            case "smelt_item":
+                return new SmeltSkill();
+            case "store_item":
+                params.addProperty("mode", "store"); // Inject mode
+                return new ContainerSkill();
+            case "retrieve_item":
+                params.addProperty("mode", "retrieve"); // Inject mode
+                return new ContainerSkill();
+            case "equip_item":
+                return new EquipSkill();
+            case "discard_item":
+                return new DiscardSkill();
+            case "eat_food":
+                return new EatSkill();
+            case "attack_entity":
+                return new AttackSkill();
+
+            // --- playing WITH people, not just near them ---
+            case "goto_player":
+                params.addProperty("once", true);
+                return new FollowSkill();
+            case "follow_player":
+                params.addProperty("once", false);
+                return new FollowSkill();
+            case "give_item":
+                return new GiveSkill();
+            case "stop_moving":
+                // answered before any skill is made: it stops, it does not start
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /** Actions that run beside the body's current one and answer on their own. */
+    private static void runConcurrent(String action, String requestId, JsonObject params) {
+        Minecraft client = Minecraft.getInstance();
+        switch (action) {
+            case "chat":
+                side(action, requestId, new ChatSkill(), params);
+                break;
+            case "look_at":
+                side(action, requestId, new LookSkill(), params);
+                break;
+            case "check_death_log":
+                answer(action, requestId, "SUCCESS", DeathManager.describeLastDeath(), DeathManager.lastDeathDetails());
+                break;
+            case "request_screenshot":
+                com.example.beacraft.utils.ScreenshotUtils.capture(client, data -> {
+                    if (data == null) {
+                        answer(action, requestId, "FAILURE_NO_FRAME", "there was no frame to capture");
+                        return;
+                    }
+                    JsonObject details = new JsonObject();
+                    details.addProperty("data", data);
+                    answer(action, requestId, "SUCCESS", "screenshot taken", details);
+                });
+                break;
+            default:
+                answer(action, requestId, "FAILURE_NOT_IMPLEMENTED", "declared concurrent but not wired");
+        }
+    }
+
+    private static void side(String action, String requestId, Skill skill, JsonObject params) {
+        skill.start(params, Minecraft.getInstance());
+        if (skill.isFinished()) {
+            finishSide(new SideTask(action, requestId, skill));
+            return;
+        }
+        sideTasks.add(new SideTask(action, requestId, skill));
+    }
+
+    private static void finishSide(SideTask task) {
+        Skill s = task.skill;
+        s.stop(Minecraft.getInstance());
+        broadcast(Protocol.finished(task.action, task.id, s.getResult(), s.message(), s.log(),
+                s.getFeedback(), null));
     }
 
     private static SimpleWebSocketServer server;
@@ -220,29 +307,65 @@ public class ActionManager {
         }
     }
 
-    private static void broadcastFailure(String action, String result, String message) {
-        JsonObject json = new JsonObject();
-        json.addProperty("status", "FINISHED");
-        json.addProperty("action", action);
-        json.addProperty("result", result);
-        json.addProperty("message", message);
-        broadcast(gson.toJson(json));
+    public static void broadcast(JsonObject json) {
+        broadcast(Protocol.wire(json));
     }
 
-    public static void stop() {
-        stop(false);
+    private static void answer(String action, String requestId, String result, String message) {
+        answer(action, requestId, result, message, null);
     }
 
-    public static void stop(boolean silent) {
-        if (currentSkill != null) {
-            currentSkill.stop(Minecraft.getInstance());
-            // Broadcast interrupted?
-            if (server != null && !silent) {
-                server.broadcast("{\"status\": \"FINISHED\", \"action\": \"unknown\", \"result\": \"INTERRUPTED\"}");
-            }
-            currentSkill = null;
+    private static void answer(String action, String requestId, String result, String message, JsonObject details) {
+        broadcast(Protocol.finished(action, requestId, result, message, List.of(), details, null));
+    }
+
+    /**
+     * Take the body off whatever it is doing, and tell whoever asked for it why.
+     *
+     * @return the request id that was interrupted, or null when none was
+     */
+    public static String interrupt(String reason) {
+        if (currentSkill == null) {
+            return null;
         }
+        Skill skill = currentSkill;
+        String action = currentActionName;
+        String requestId = currentRequestId;
+        String reflex = currentReflex;
+        currentSkill = null;
         currentActionName = "idle";
+        currentRequestId = null;
+        currentReflex = null;
+        currentPhase = null;
+
+        skill.stop(Minecraft.getInstance());
+        if (requestId != null) {
+            // an agent request is always told it ended, and why: silence here is a
+            // caller that waits out its whole timeout, or gets someone else's answer
+            broadcast(Protocol.finished(action, requestId, "INTERRUPTED",
+                    "interrupted (" + reason + ")", skill.log(), skill.getFeedback(), reason));
+        } else if (reflex != null) {
+            broadcast(Protocol.reflex(reflex, "finished", reflex + " cut short: " + reason, null));
+        }
+        return requestId;
+    }
+
+    /**
+     * {@link #interrupt} plus every glance and word still in flight: for the
+     * moments that need the whole body (death, a clutch, a fight, a stop).
+     *
+     * @return the name of the main action that was stopped, or null
+     */
+    public static String interruptAll(String reason) {
+        String stopped = currentSkill != null ? currentActionName : null;
+        interrupt(reason);
+        for (SideTask task : new ArrayList<>(sideTasks)) {
+            task.skill.stop(Minecraft.getInstance());
+            broadcast(Protocol.finished(task.action, task.id, "INTERRUPTED",
+                    "interrupted (" + reason + ")", task.skill.log(), task.skill.getFeedback(), reason));
+        }
+        sideTasks.clear();
+        return stopped;
     }
 
     // Called every client tick (Main Thread)
@@ -254,35 +377,50 @@ public class ActionManager {
             idleTimer = 0; // Reset timer on activity
             centerYaw = client.player.getYRot(); // Reset idle center
 
-            currentSkill.tick(client);
-            if (currentSkill.isFinished()) {
-                LOGGER.info("Skill " + currentSkill.getClass().getSimpleName() + " finished. Result: "
-                        + currentSkill.getResult());
-                currentSkill.stop(client);
-
-                // Broadcast success
-                if (server != null) {
-                    JsonObject result = new JsonObject();
-                    result.addProperty("status", "FINISHED");
-                    result.addProperty("result", currentSkill.getResult());
-                    result.addProperty("action", currentActionName);
-
-                    if (currentSkill.getFeedback() != null) {
-                        result.add("details", currentSkill.getFeedback());
-                    } else {
-                        // Default feedback if none provided
-                        result.addProperty("details", "Task completed");
-                    }
-
-                    server.broadcast(gson.toJson(result));
-                }
-
+            Skill skill = currentSkill;
+            skill.tick(client);
+            // the tick itself may have handed the body to someone else
+            if (skill == currentSkill && skill.isFinished()) {
+                LOGGER.info("Skill " + skill.getClass().getSimpleName() + " finished. Result: " + skill.getResult());
+                String action = currentActionName;
+                String requestId = currentRequestId;
+                String reflex = currentReflex;
                 currentSkill = null;
                 currentActionName = "idle";
+                currentRequestId = null;
+                currentReflex = null;
+                currentPhase = null;
+                skill.stop(client);
+
+                if (requestId != null) {
+                    broadcast(Protocol.finished(action, requestId, skill.getResult(), skill.message(),
+                            skill.log(), skill.getFeedback(), null));
+                } else if (reflex != null) {
+                    String how = skill.message();
+                    broadcast(Protocol.reflex(reflex, "finished",
+                            (how.isBlank() ? reflex : how) + " (" + skill.getResult() + ")", null));
+                }
             }
-        } else {
+        }
+
+        tickSide(client);
+
+        if (currentSkill == null && sideTasks.isEmpty()) {
             // Passive Idle Behavior
             handleIdle(client);
+        }
+    }
+
+    private static void tickSide(Minecraft client) {
+        Iterator<SideTask> it = sideTasks.iterator();
+        while (it.hasNext()) {
+            SideTask task = it.next();
+            task.skill.tick(client);
+            task.ticks++;
+            if (task.skill.isFinished() || (currentSkill != null && task.ticks >= SIDE_BUDGET_TICKS)) {
+                it.remove();
+                finishSide(task);
+            }
         }
     }
 

@@ -14,10 +14,9 @@ public class BeaCraftMod implements ClientModInitializer {
     public static final String MOD_ID = "beacraft";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
-    // bumped whenever the shape of the json on the wire changes. the agent
-    // refuses to drive a mod whose protocol it does not know, which is the
-    // whole point: a stale jar used to just answer nothing and time out.
-    public static final int PROTOCOL_VERSION = 1;
+    // the agent refuses to drive a mod whose protocol it does not know, which is
+    // the whole point: a stale jar used to just answer nothing and time out.
+    public static final int PROTOCOL_VERSION = Protocol.VERSION;
 
     private static final Gson GSON = new Gson();
 
@@ -111,7 +110,7 @@ public class BeaCraftMod implements ClientModInitializer {
         automationEnabled = false;
         tickCounter = 0;
 
-        ActionManager.stop(true);
+        ActionManager.interruptAll("the agent disconnected");
 
         AutoEatManager.reset();
         SelfPreservationManager.reset(client);
@@ -165,6 +164,12 @@ public class BeaCraftMod implements ClientModInitializer {
             actions.add(action);
         }
         json.add("actions", actions);
+
+        JsonArray concurrent = new JsonArray();
+        for (String action : ActionManager.concurrentActions()) {
+            concurrent.add(action);
+        }
+        json.add("concurrent", concurrent);
 
         return GSON.toJson(json);
     }

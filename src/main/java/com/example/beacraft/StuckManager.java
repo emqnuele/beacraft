@@ -1,6 +1,5 @@
 package com.example.beacraft;
 
-import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -33,7 +32,7 @@ public class StuckManager {
         if (client.player == null)
             return;
 
-        String currentAction = ActionManager.getCurrentActionName();
+        String currentAction = ActionManager.getCurrentPhase();
 
         // 1. Rules of Engagement
         if (!shouldMonitor(currentAction)) {
@@ -49,10 +48,7 @@ public class StuckManager {
 
     private static boolean shouldMonitor(String action) {
         // Active only for movement-heavy tasks
-        return action.equals("move_to") ||
-                action.equals("find_block") ||
-                action.startsWith("programmatic_MoveSkill") ||
-                action.startsWith("programmatic_FindSkill");
+        return action.equals("move_to") || action.equals("find_block");
     }
 
     private static void resetState(Minecraft client) {
@@ -117,29 +113,16 @@ public class StuckManager {
         lastYaw = currentYaw;
     }
 
+    private static String describe(String reason) {
+        return reason.equals("POSITION_STAGNATION") ? "no progress for 10 s" : "the head kept swinging back and forth";
+    }
+
     private static void triggerInterrupt(String reason, Minecraft client, String actionName) {
-        // 1. Stop Everything (Silently)
-        ActionManager.stop(true);
-
-        // 2. Construct JSON
-        JsonObject alert = new JsonObject();
-        alert.addProperty("status", "INTERRUPTED");
-
-        JsonObject event = new JsonObject();
-        event.addProperty("type", "stuck");
-        event.addProperty("reason", reason);
-
         Vec3 pos = client.player.position();
-        JsonObject coordinates = new JsonObject();
-        coordinates.addProperty("x", pos.x);
-        coordinates.addProperty("y", pos.y);
-        coordinates.addProperty("z", pos.z);
-
-        event.add("coordinates", coordinates);
-        event.addProperty("last_action", actionName);
-
-        alert.add("event", event);
-
-        ActionManager.broadcast(alert.toString());
+        String where = com.example.beacraft.utils.Fmt.pos((int) Math.floor(pos.x), (int) Math.floor(pos.y),
+                (int) Math.floor(pos.z));
+        String interrupted = ActionManager.interrupt("stuck: " + reason + " at " + where);
+        ActionManager.reportReflex("unstuck", actionName + " stopped: " + describe(reason) + " at " + where,
+                interrupted);
     }
 }

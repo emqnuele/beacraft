@@ -120,3 +120,23 @@ env:
 .PHONY: publish
 publish: build
 	@python3 tools/publish.py $(ARGS)
+
+## live-server: server vanilla per i test live (scarica il jar della versione del branch)
+.PHONY: live-server
+live-server: setup
+	@uv run tools/live/server.py $(ARGS)
+
+## live-client: il client con la mod, da sorgente, entra nel server di test come Bea
+.PHONY: live-client
+live-client: setup
+	@uv run tools/live/client.py
+
+## live-test: gli scenari live, mod contro mondo (ARGS="--only place,mine")
+.PHONY: live-test
+live-test:
+	@uv run tools/live/scenarios.py $(ARGS)
+
+## live-brain: gli scenari visti dal client di projectBEA (BEA=../projectBEA)
+.PHONY: live-brain
+live-brain:
+	@cd "$(or $(BEA),../projectBEA)" && uv run python "$(CURDIR)/tools/live/brain.py"

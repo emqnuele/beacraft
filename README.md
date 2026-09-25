@@ -50,6 +50,35 @@ The output mod jar is in `build/libs/` (the one **without** the `-sources` or
 The pathfinder talks to a `WorldOracle` rather than to `Minecraft`, so the search
 is covered by unit tests that run without launching the game: `make test`.
 
+## Development: live tests
+
+Unit tests cover what runs without the game. What the mod does to a real world
+is checked live, against a vanilla server, with three commands in three
+terminals:
+
+```bash
+make live-server   # vanilla server for this branch's Minecraft version, flat world, RCON on 25575
+make live-client   # the client from source, joined to it as `Bea`
+make live-test     # the scenarios; ARGS="--only place,mine" or ARGS="--list"
+```
+
+`live-server` downloads the server jar named by Mojang's version manifest for
+`minecraft_version` in `gradle.properties`, checks its sha1, and runs it with
+the portable JDK in `run-server/` (`ARGS=--fresh` starts a new world). The
+world is superflat with no mobs, no weather and a fixed noon.
+
+Each scenario resets the area around the origin over RCON, sends real actions
+over the websocket like the agent does, and then asks the **server** what
+happened: which blocks are where, what the player carries, what lies on the
+ground. A row passes when the action did what it is for and the mod said so
+truthfully. Every packet is recorded to `run-server/scenarios.jsonl`.
+
+`make live-brain BEA=../projectBEA` runs the scenarios that need projectBEA's
+own client, from that checkout, so they show exactly what the body model
+reads.
+
+The live tests need a window and a GPU, so they are not part of CI.
+
 ## Baritone (optional)
 
 BeaCraft plans its own routes and needs nothing else. If the player installs

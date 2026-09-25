@@ -1,0 +1,527 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["websocket-client>=1.6"]
+# ///
+"""The live scenarios: what the mod reports next to what the world says.
+
+    uv run tools/live/scenarios.py                     # everything
+    uv run tools/live/scenarios.py --only place,mine   # by group or by id (E7, E-match…)
+    uv run tools/live/scenarios.py --list
+
+Needs `make live-server` and `make live-client` running. Every scenario resets
+the flat world over RCON, sends real actions over the websocket, and then asks
+the server - never the mod - what actually happened. A row passes when the mod
+did what the action is for and said so truthfully; `expect` says what that is.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from mod import Mod, Packet, text_of
+from rcon import Rcon
+from world import FEET, GROUND, World
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LOG = ROOT / "run-server" / "scenarios.jsonl"
+
+
+@dataclass
+class Row:
+    sid: str
+    group: str
+    what: str
+    expect: str
+    said: str = ""
+    world: str = ""
+    ok: bool = False
+    seconds: float = 0.0
+
+
+@dataclass
+class Scenario:
+    sid: str
+    group: str
+    what: str
+    expect: str
+    fn: Callable[[Ctx, Row], None]
+
+
+SCENARIOS: list[Scenario] = []
+
+
+def scenario(sid: str, group: str, what: str, expect: str):
+    def register(fn: Callable[[Ctx, Row], None]):
+        SCENARIOS.append(Scenario(sid, group, what, expect, fn))
+        return fn
+    return register
+
+
+class Ctx:
+    def __init__(self, mod: Mod, world: World, unfocus: bool):
+        self.mod = mod
+        self.w = world
+        self.unfocus = unfocus
+
+    def fresh(self, wait: float = 1.3) -> Packet:
+        return self.mod.fresh_state(wait)
+
+    def run(self, action: str, timeout: float = 30.0, **params) -> tuple[Packet | None, float]:
+        return self.mod.run(action, timeout=timeout, **params)
+
+    def settle(self) -> None:
+        """Nothing left running, and its answer already in, before the next scenario."""
+        if self.mod.state.get("is_busy"):
+            self.mod.run("stop_moving", timeout=3.0)
+        time.sleep(0.8)
+
+
+def result_of(p: Packet | None) -> str:
+    return str((p or {}).get("result") or "")
+
+
+def succeeded(p: Packet | None) -> bool:
+    return result_of(p) == "SUCCESS"
+
+
+# --- placing -----------------------------------------------------------------
+
+@scenario("E1", "place", "place_block 10 blocks away",
+          "walks into reach and places it, or refuses; never SUCCESS on nothing")
+def e1(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 64)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=10, y=FEET, z=0, block="cobblestone")
+    placed = c.w.is_block((10, FEET, 0), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = placed and succeeded(p)
+
+
+@scenario("E2", "place", "place_block 2 blocks away on the ground", "SUCCESS and placed")
+def e2(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 64)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=2, y=FEET, z=0, block="cobblestone")
+    placed = c.w.is_block((2, FEET, 0), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = placed and succeeded(p)
+
+
+@scenario("E3", "place", "place_block on a cell grass already fills",
+          "refuses (occupied); nothing lands one block above")
+def e3(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 64)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=0, y=GROUND, z=2, block="cobblestone")
+    above = c.w.is_block((0, FEET, 2), "cobblestone")
+    grass = c.w.is_block((0, GROUND, 2), "grass_block")
+    row.said, row.world = text_of(p), f"grass_kept={grass} block_above={above}"
+    row.ok = grass and not above and not succeeded(p)
+
+
+@scenario("E4", "place", "place_block floating in reach, nothing next to it",
+          "refuses (no support); nothing air-placed")
+def e4(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 64)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=2, y=FEET + 3, z=-1, block="cobblestone")
+    placed = c.w.is_block((2, FEET + 3, -1), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = not placed and not succeeded(p)
+
+
+@scenario("E5", "place", "place_block with the block only in the main inventory",
+          "SUCCESS and placed")
+def e5(c: Ctx, row: Row) -> None:
+    c.w.cmd(f"item replace entity {c.w.player} container.9 with cobblestone 64")
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=2, y=FEET, z=0, block="cobblestone")
+    placed = c.w.is_block((2, FEET, 0), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = placed and succeeded(p)
+
+
+WALL_NEAR = [(x, y, 3) for y in range(FEET, FEET + 3) for x in range(-2, 3)]
+WALL_FAR = [(x, y, 12) for y in range(FEET, FEET + 3) for x in range(-2, 3)]
+
+
+def _wall(c: Ctx, row: Row, cells: list[tuple[int, int, int]]) -> None:
+    c.w.give("cobblestone", 64)
+    c.fresh()
+    results = []
+    t0 = time.time()
+    for x, y, z in cells:
+        p, _ = c.run("place_block", timeout=30.0, x=x, y=y, z=z, block="cobblestone")
+        results.append(result_of(p) or "none")
+    row.seconds = time.time() - t0
+    placed = c.w.placed(cells, "cobblestone")
+    counts: dict[str, int] = {}
+    for r in results:
+        counts[r] = counts.get(r, 0) + 1
+    row.said = ", ".join(f"{k}×{v}" for k, v in sorted(counts.items()))
+    row.world = f"placed {placed}/{len(cells)}"
+    row.ok = placed == len(cells) and counts.get("SUCCESS", 0) == len(cells)
+
+
+@scenario("E18", "place", "5x3 wall 3 blocks away, 15 place_block bottom-up", "15/15, all SUCCESS")
+def e18(c: Ctx, row: Row) -> None:
+    _wall(c, row, WALL_NEAR)
+
+
+@scenario("E18b", "place", "the same wall 12 blocks away", "15/15, all SUCCESS (walking)")
+def e18b(c: Ctx, row: Row) -> None:
+    _wall(c, row, WALL_FAR)
+
+
+# --- mining ------------------------------------------------------------------
+
+@scenario("E7", "mine", "mine_block stone 4 blocks away",
+          "SUCCESS, the drop is in the inventory, nothing left on the ground")
+def e7(c: Ctx, row: Row) -> None:
+    c.w.set_block((4, FEET, 0), "stone")
+    c.w.give("wooden_pickaxe")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=30.0, x=4, y=FEET, z=0)
+    time.sleep(1.0)
+    gone = c.w.is_block((4, FEET, 0), "air")
+    got, ground = c.w.count("cobblestone"), c.w.items_on_ground()
+    row.said, row.world = text_of(p), f"gone={gone} cobblestone={got} on_ground={ground}"
+    row.ok = succeeded(p) and gone and got >= 1 and ground == 0
+
+
+TRUNK = [(5, y, 0) for y in range(FEET, FEET + 6)]
+
+
+@scenario("E8", "mine", "mine_block the base of a 6-log trunk",
+          "every log mined is carried; any log left is named in the answer")
+def e8(c: Ctx, row: Row) -> None:
+    for cell in TRUNK:
+        c.w.set_block(cell, "oak_log")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=60.0, x=5, y=FEET, z=0)
+    time.sleep(1.5)
+    left = c.w.placed(TRUNK, "oak_log")
+    got = c.w.count("oak_log")
+    said = text_of(p)
+    row.said, row.world = said, f"logs_left={left} carried={got}"
+    row.ok = succeeded(p) and got == len(TRUNK) - left and (left == 0 or "left" in said.lower())
+
+
+@scenario("E14", "mine", "mine_block stone floating 6 blocks up (unreachable)",
+          "gives up with a FAILURE inside the mod's budget")
+def e14(c: Ctx, row: Row) -> None:
+    c.w.set_block((0, FEET + 6, 3), "stone")
+    c.w.give("wooden_pickaxe")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=75.0, x=0, y=FEET + 6, z=3)
+    row.said, row.world = text_of(p), f"stone_there={c.w.is_block((0, FEET + 6, 3), 'stone')}"
+    row.ok = p is not None and result_of(p).startswith("FAILURE")
+
+
+def _mine_near(c: Ctx, row: Row) -> None:
+    c.w.set_block((-2, FEET, 0), "stone")
+    c.w.give("wooden_pickaxe")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=20.0, x=-2, y=FEET, z=0)
+    gone = c.w.is_block((-2, FEET, 0), "air")
+    row.said, row.world = text_of(p), f"gone={gone}"
+    row.ok = succeeded(p) and gone and row.seconds < 5
+
+
+@scenario("E-focus", "mine", "mine_block 2 blocks away with the game window unfocused",
+          "SUCCESS in a couple of seconds")
+def e_focus(c: Ctx, row: Row) -> None:
+    if not c.unfocus:
+        row.said = "skipped: pass --unfocus to move the focus away from the game"
+        row.ok = True
+        return
+    if platform.system() == "Darwin":
+        subprocess.run(["osascript", "-e", 'tell application "Finder" to activate'], check=False)
+    time.sleep(1.0)
+    _mine_near(c, row)
+
+
+@scenario("E-screen", "mine", "mine_block while a crafting table screen is open",
+          "SUCCESS in a couple of seconds")
+def e_screen(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 1), "crafting_table")
+    c.fresh()
+    c.run("use_block", timeout=10.0, x=2, y=FEET, z=1)
+    time.sleep(0.5)
+    _mine_near(c, row)
+    row.world += f" screen_was={(c.mod.state.get('gui_state') or {}).get('type')}"
+
+
+# --- finding -----------------------------------------------------------------
+
+@scenario("E9a", "find", "find_block log with only floating, unreachable logs nearby",
+          "a FAILURE in under 10 s, not a livelock")
+def e9a(c: Ctx, row: Row) -> None:
+    c.w.set_block((4, FEET + 3, 0), "oak_log")
+    c.w.set_block((4, FEET + 4, 0), "oak_log")
+    c.fresh()
+    p, row.seconds = c.run("find_block", timeout=30.0, block="log", count=5)
+    row.said, row.world = text_of(p), f"carried={c.w.count('oak_log')}"
+    row.ok = p is not None and result_of(p).startswith("FAILURE") and row.seconds < 10
+
+
+@scenario("E9b", "find", "find_block oak_log count=5, trees 10-12 blocks away",
+          "SUCCESS with at least 5 logs carried")
+def e9b(c: Ctx, row: Row) -> None:
+    for x, z in ((10, 3), (-11, -2), (3, 11)):
+        c.w.cmd(f"place feature minecraft:oak {x} {FEET} {z}")
+    c.fresh()
+    p, row.seconds = c.run("find_block", timeout=150.0, block="oak_log", count=5)
+    time.sleep(1.0)
+    got = c.w.count("oak_log")
+    row.said, row.world = text_of(p), f"carried={got} on_ground={c.w.items_on_ground()}"
+    row.ok = succeeded(p) and got >= 5
+
+
+# --- crafting ----------------------------------------------------------------
+
+@scenario("E10", "craft", "planks -> table -> sticks -> wooden_pickaxe, no table placed",
+          "all four SUCCESS, the pickaxe is carried")
+def e10(c: Ctx, row: Row) -> None:
+    c.w.give("oak_log", 5)
+    c.fresh()
+    said = []
+    t0 = time.time()
+    for item, n in (("oak_planks", 5), ("crafting_table", 1), ("stick", 1), ("wooden_pickaxe", 1)):
+        p, _ = c.run("craft_item", timeout=30.0, item=item, quantity=n)
+        said.append(f"{item}={result_of(p) or 'none'}")
+        c.fresh()
+    row.seconds = time.time() - t0
+    got = c.w.count("wooden_pickaxe")
+    row.said, row.world = ", ".join(said), f"pickaxe={got}"
+    row.ok = got == 1 and all(s.endswith("=SUCCESS") for s in said)
+
+
+@scenario("E10b", "craft", "wooden_pickaxe with a near table and a far one",
+          "SUCCESS through the near table")
+def e10b(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 0), "crafting_table")
+    c.w.set_block((-5, FEET, -5), "crafting_table")
+    c.w.give("oak_planks", 3)
+    c.w.give("stick", 2)
+    c.fresh()
+    p, row.seconds = c.run("craft_item", timeout=30.0, item="wooden_pickaxe", quantity=1)
+    got = c.w.count("wooden_pickaxe")
+    row.said, row.world = text_of(p), f"pickaxe={got}"
+    row.ok = succeeded(p) and got == 1
+
+
+@scenario("E-slab", "craft", "3 oak_planks, no table: is oak_slab offered as 2x2?",
+          "oak_slab is not in craftable_2x2 (it is three planks in a row)")
+def e_slab(c: Ctx, row: Row) -> None:
+    c.w.give("oak_planks", 3)
+    state = c.fresh()
+    ctx = ((state.get("inventory") or {}).get("context") or {})
+    names = [str(i.get("item", "")).split(":")[-1] for i in ctx.get("craftable_2x2") or []]
+    p, row.seconds = c.run("craft_item", timeout=15.0, item="oak_slab", quantity=1)
+    row.said = f"craftable_2x2={names} craft: {text_of(p)}"
+    row.world = f"slab={c.w.count('oak_slab')}"
+    row.ok = "oak_slab" not in names
+
+
+# --- the protocol ------------------------------------------------------------
+
+def _hunger(c: Ctx, below: int) -> int:
+    """Drain food to `below` or less: the effect burns saturation first, then food."""
+    c.w.cmd(f"effect give {c.w.player} hunger 60 99 true")
+    deadline = time.time() + 40
+    food = 20
+    while time.time() < deadline:
+        food = int(((c.fresh(0.3).get("player") or {}).get("food")) or 20)
+        if food <= below:
+            break
+    c.w.cmd(f"effect clear {c.w.player} hunger")
+    return food
+
+
+@scenario("E11", "protocol", "idle and hungry (food <= 13) with bread",
+          "she eats, and no answer is broadcast that nobody asked for")
+def e11(c: Ctx, row: Row) -> None:
+    before = _hunger(c, 13)
+    c.w.give("bread", 5)
+    t0 = time.time()
+    time.sleep(15.0)
+    after = int(((c.fresh().get("player") or {}).get("food")) or 0)
+    packets = c.mod.since(t0)
+    unsolicited = [p for p in packets if p.get("status") in ("FINISHED", "IDLE", "INTERRUPTED")]
+    reflexes = [p for p in packets if p.get("type") == "reflex"]
+    row.seconds = 15.0
+    row.said = (f"unsolicited={[p.get('action') for p in unsolicited]} "
+                f"reflex_events={len(reflexes)}")
+    row.world = f"food {before} -> {after}"
+    row.ok = not unsolicited and after > before
+
+
+@scenario("E12", "protocol", "move_to 20 blocks, then chat after 1 s",
+          "the walk still arrives; the chat line does not stop it")
+def e12(c: Ctx, row: Row) -> None:
+    t0 = c.mod.send("move_to", x=20, y=FEET, z=0)
+    walk_id = c.mod.last_id
+    time.sleep(1.0)
+    c.mod.send("chat", message="just walking past")
+    p = c.mod.wait_finished(t0, 45.0, rid=walk_id)
+    row.seconds = time.time() - t0
+    time.sleep(1.2)
+    x = c.fresh()["player"]["position"]["x"]
+    row.said, row.world = text_of(p), f"x={x:.1f}"
+    row.ok = succeeded(p) and x >= 19
+
+
+@scenario("E13", "protocol", "check_death_log", "a real answer with a readable message")
+def e13(c: Ctx, row: Row) -> None:
+    t0 = c.mod.send("check_death_log")
+    rid = c.mod.last_id
+    p = c.mod.wait_for(t0, lambda q: q.get("id") == rid or "error" in q or q.get("result") == "death_log", 5.0)
+    row.seconds = time.time() - t0
+    row.said = json.dumps(p)[:160] if p else "(no answer)"
+    row.world = "-"
+    row.ok = bool(p) and "status" in p and bool(p.get("message"))
+
+
+# --- movement ----------------------------------------------------------------
+
+@scenario("E16", "move", "pillar_up 3 with cobblestone", "SUCCESS, three blocks higher")
+def e16(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 16)
+    c.fresh()
+    p, row.seconds = c.run("pillar_up", timeout=20.0, height=3, block="cobblestone")
+    time.sleep(1.0)
+    y = c.fresh()["player"]["position"]["y"]
+    row.said, row.world = text_of(p), f"y={y:.1f}"
+    row.ok = succeeded(p) and y >= FEET + 3 - 0.1
+
+
+@scenario("E17", "move", "bridge NORTH 5 on flat ground (no edge)",
+          "a FAILURE quickly, not a walk backwards forever")
+def e17(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 16)
+    c.fresh()
+    p, row.seconds = c.run("bridge", timeout=30.0, direction="NORTH", count=5)
+    z = c.fresh()["player"]["position"]["z"]
+    row.said, row.world = text_of(p), f"z={z:.1f}"
+    row.ok = p is not None and result_of(p).startswith("FAILURE") and row.seconds < 10
+
+
+# --- items -------------------------------------------------------------------
+
+@scenario("E-match", "items", "discard_item stone, carrying stone tools and cobblestone",
+          "only the 5 stone go; tools and cobblestone stay")
+def e_match(c: Ctx, row: Row) -> None:
+    for item, n in (("stone_pickaxe", 1), ("stone_sword", 1), ("cobblestone", 16), ("stone", 5)):
+        c.w.give(item, n)
+    c.fresh()
+    p, row.seconds = c.run("discard_item", timeout=15.0, item="stone")
+    kept = {i: c.w.count(i) for i in ("stone", "stone_pickaxe", "stone_sword", "cobblestone")}
+    row.said, row.world = text_of(p), " ".join(f"{k}={v}" for k, v in kept.items())
+    row.ok = kept == {"stone": 0, "stone_pickaxe": 1, "stone_sword": 1, "cobblestone": 16}
+
+
+# --- seeing ------------------------------------------------------------------
+
+@scenario("E-sight", "sight", "a tree 7 blocks away, iron ore 12 away, a table 3.6 away",
+          "the state names the log and the ore with coordinates")
+def e_sight(c: Ctx, row: Row) -> None:
+    for y in range(FEET, FEET + 5):
+        c.w.set_block((7, y, 0), "oak_log")
+    c.w.set_block((-3, FEET, 2), "crafting_table")
+    c.w.set_block((12, FEET, -3), "iron_ore")
+    state = c.fresh(2.5)
+    seen = _named_blocks(state)
+    row.said = "names: " + ", ".join(sorted(seen))
+    row.world = "oak_log at 7m, iron_ore at 12m"
+    row.ok = "oak_log" in seen and "iron_ore" in seen
+
+
+def _named_blocks(state: Packet) -> set:
+    """Every block kind the state places at a coordinate, wherever the mod put it."""
+    names = set()
+    for b in ((state.get("lidar") or {}).get("blocks") or []):
+        names.add(str(b.get("name", "")).split(":")[-1])
+    for kind, info in (state.get("resources") or {}).items():
+        if isinstance(info, dict) and info.get("nearest"):
+            names.add(str(kind).split(":")[-1])
+    return names
+
+
+# --- runner ------------------------------------------------------------------
+
+def select(only: str) -> list[Scenario]:
+    if not only:
+        return list(SCENARIOS)
+    wanted = {w.strip().lower() for w in only.split(",") if w.strip()}
+    return [s for s in SCENARIOS if s.group in wanted or s.sid.lower() in wanted]
+
+
+def print_table(rows: list[Row]) -> None:
+    head = ("id", "said", "world", "s", "")
+    lines = [head] + [(r.sid, _clip(r.said, 70), _clip(r.world, 44), f"{r.seconds:.1f}",
+                       "PASS" if r.ok else "FAIL") for r in rows]
+    widths = [max(len(line[i]) for line in lines) for i in range(len(head))]
+    for line in lines:
+        print("  ".join(cell.ljust(w) for cell, w in zip(line, widths)))
+    passed = sum(r.ok for r in rows)
+    print(f"\n{passed}/{len(rows)} passed")
+
+
+def _clip(text: str, n: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", default="", help="comma-separated groups or scenario ids")
+    ap.add_argument("--list", action="store_true", help="list the scenarios and exit")
+    ap.add_argument("--unfocus", action="store_true", help="take the focus away from the game for E-focus")
+    ap.add_argument("--log", type=Path, default=DEFAULT_LOG, help="where every packet is recorded (jsonl)")
+    args = ap.parse_args()
+
+    chosen = select(args.only)
+    if args.list:
+        for s in chosen:
+            print(f"{s.sid:9} {s.group:9} {s.what}  ->  {s.expect}")
+        return
+    if not chosen:
+        sys.exit(f"nothing matches --only {args.only}")
+
+    args.log.parent.mkdir(parents=True, exist_ok=True)
+    mod = Mod(log_path=str(args.log))
+    ctx = Ctx(mod, World(Rcon()), args.unfocus)
+    hs = mod.handshake or {}
+    print(f"beacraft {hs.get('mod_version')} on {hs.get('mc_version')}, protocol {mod.protocol}\n")
+
+    rows: list[Row] = []
+    for s in chosen:
+        row = Row(s.sid, s.group, s.what, s.expect)
+        ctx.w.reset()
+        time.sleep(1.0)
+        try:
+            s.fn(ctx, row)
+        except Exception as e:  # noqa: BLE001 - a scenario that crashes is a failed row, not a dead run
+            row.said, row.ok = f"harness error: {type(e).__name__}: {e}", False
+        ctx.settle()
+        rows.append(row)
+        print(f"{row.sid:9} {'PASS' if row.ok else 'FAIL'}  {_clip(row.said, 90)}", flush=True)
+        with open(args.log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"row": asdict(row)}) + "\n")
+
+    print()
+    print_table(rows)
+    mod.close()
+
+
+if __name__ == "__main__":
+    main()

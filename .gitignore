@@ -34,3 +34,9 @@ bin/
 # os
 .DS_Store
 Thumbs.db
+
+# live test server (make live-server)
+run-server/
+
+# python
+__pycache__/

@@ -1,137 +1,110 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.BlockSpec;
+import com.example.beacraft.utils.Hands;
+import com.example.beacraft.utils.Placer;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
-import net.minecraft.world.phys.Vec3;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * place_block: one block at one cell, done by {@link Placer} the way a player
+ * does it, and answered with what the world says happened.
+ */
 public class PlaceSkill implements Skill {
-    private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-place");
-    private boolean finished = false;
+
+    private Placer placer;
     private String result = "SUCCESS";
+    private String message = "";
+    private boolean finished = false;
 
     @Override
     public void start(JsonObject params, Minecraft client) {
-        String blockName = params.has("block") ? params.get("block").getAsString() : null;
-
-        if (params.has("x") && params.has("y") && params.has("z")) {
-            finished = false; // Wait for execution
-            result = "SUCCESS";
-            int x = params.get("x").getAsInt();
-            int y = params.get("y").getAsInt();
-            int z = params.get("z").getAsInt();
-            BlockPos pos = new BlockPos(x, y, z);
-
-            client.execute(() -> {
-                if (client.player == null) {
-                    finished = true;
-                    return;
-                }
-
-                // 1. Auto Select Block
-                if (blockName != null && !blockName.isEmpty()) {
-                    boolean found = selectItemInHotbar(client, blockName);
-                    if (!found) {
-                        LOGGER.warn("Requested block not found in hotbar: " + blockName);
-                        result = "FAILURE_BLOCK_NOT_FOUND";
-                        finished = true;
-                        return;
-                    }
-                } else {
-                    // Auto-Switch if holding a tool/air
-                    ItemStack main = client.player.getMainHandItem();
-                    if (main.isEmpty() || !(main.getItem() instanceof BlockItem)) {
-                        boolean found = selectFirstBlockInHotbar(client);
-                        if (!found && main.isEmpty()) {
-                            // Only fail if hand empty AND no blocks found.
-                            // If hand has item (non-block), maybe we shouldn't place?
-                            // But let's assume if no blocks found, we cant place.
-                            result = "FAILURE_NO_BLOCKS";
-                            finished = true;
-                            return;
-                        }
-                    }
-                }
-
-                // 2. Place
-                // Look at center
-                lookAt(client, pos.getX() + 0.5, pos.getZ() + 0.5);
-
-                BlockHitResult hitResult = new BlockHitResult(
-                        new Vec3(pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5),
-                        Direction.UP,
-                        pos,
-                        false);
-
-                if (client.gameMode != null) {
-                    client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitResult);
-                    client.player.swing(InteractionHand.MAIN_HAND);
-                }
-                finished = true;
-            });
-        } else {
-            LOGGER.error("PlaceSkill missing x/y/z params");
-            result = "FAILURE_MISSING_ARGS";
-            finished = true;
+        if (!params.has("x") || !params.has("y") || !params.has("z")) {
+            fail("FAILURE_MISSING_ARGS", "place_block needs x, y and z.");
+            return;
         }
+        if (client.player == null) {
+            fail("FAILURE_NO_WORLD", "there is no world to place in.");
+            return;
+        }
+        BlockPos pos = new BlockPos((int) Math.floor(params.get("x").getAsDouble()),
+                (int) Math.floor(params.get("y").getAsDouble()),
+                (int) Math.floor(params.get("z").getAsDouble()));
+        String name = params.has("block") && !params.get("block").isJsonNull()
+                ? params.get("block").getAsString().strip().toLowerCase(Locale.ROOT).replace(' ', '_')
+                : heldBlock(client);
+        if (name == null || name.isEmpty()) {
+            fail("FAILURE_NO_ITEM", "you have no blocks to place.");
+            return;
+        }
+        BlockSpec spec;
+        try {
+            spec = BlockSpec.parse(name);
+        } catch (IllegalArgumentException e) {
+            fail("FAILURE_INVALID_ARGS", e.getMessage());
+            return;
+        }
+        if (params.has("facing") && !spec.props().containsKey("facing")) {
+            Map<String, String> props = new LinkedHashMap<>(spec.props());
+            props.put("facing", params.get("facing").getAsString().strip().toLowerCase(Locale.ROOT));
+            spec = new BlockSpec(spec.name(), props);
+        }
+        Placer.Options options = new Placer.Options();
+        options.replace = params.has("replace") && params.get("replace").getAsBoolean();
+        placer = new Placer(pos, spec, options);
+        placer.start(params, client);
     }
 
-    // Helpers copied from ActionManager
-    private boolean selectItemInHotbar(Minecraft client, String itemNamePart) {
-        // Normalize: "Yellow Terracotta" -> "yellow_terracotta"
-        String query = itemNamePart.toLowerCase().replace(" ", "_");
-
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getItem(i);
-            String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
-            if (id.contains(query)) {
-                client.player.getInventory().setSelectedSlot(i);
-                LOGGER.info("Selected item " + id + " in slot " + i);
-                return true;
+    /** No block named: the one in her hand, else the first block she carries. */
+    private static String heldBlock(Minecraft client) {
+        ItemStack main = client.player.getMainHandItem();
+        if (main.getItem() instanceof BlockItem) {
+            return Hands.id(main);
+        }
+        for (int i = 0; i < Hands.SLOTS; i++) {
+            ItemStack s = client.player.getInventory().getItem(i);
+            if (s.getItem() instanceof BlockItem) {
+                return Hands.id(s);
             }
         }
-        return false;
-    }
-
-    private boolean selectFirstBlockInHotbar(Minecraft client) {
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getItem(i);
-            if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) {
-                client.player.getInventory().setSelectedSlot(i);
-                LOGGER.info("Selected first block found in slot " + i);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void lookAt(Minecraft client, double x, double z) {
-        if (client.player != null) {
-            Vec3 pPos = client.player.position();
-            double dx = x - pPos.x;
-            double dz = z - pPos.z;
-            float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
-            client.player.setYRot(targetYaw);
-            client.player.setXRot(0);
-        }
-    }
-
-    @Override
-    public void stop(Minecraft client) {
-        // Instant action
+        return null;
     }
 
     @Override
     public void tick(Minecraft client) {
-        // Instant action
+        if (finished || placer == null) {
+            return;
+        }
+        placer.tick(client);
+        if (placer.isFinished()) {
+            result = placer.getResult();
+            message = placer.message();
+            finished = true;
+        }
+    }
+
+    private void fail(String code, String why) {
+        result = code;
+        message = why;
+        finished = true;
+    }
+
+    @Override
+    public void stop(Minecraft client) {
+        if (placer != null && !placer.isFinished()) {
+            placer.stop(client);
+            result = placer.getResult();
+            message = placer.message();
+        }
+        finished = true;
     }
 
     @Override
@@ -145,9 +118,24 @@ public class PlaceSkill implements Skill {
     }
 
     @Override
+    public String message() {
+        return message;
+    }
+
+    @Override
+    public List<String> log() {
+        return placer != null ? placer.log() : List.of();
+    }
+
+    @Override
+    public String describeProgress() {
+        return placer != null ? placer.describeProgress() : "";
+    }
+
+    @Override
     public JsonObject getFeedback() {
-        JsonObject json = new JsonObject();
-        json.addProperty("message", "Place action executed");
+        JsonObject json = placer != null ? placer.getFeedback() : new JsonObject();
+        json.addProperty("message", message);
         return json;
     }
 }

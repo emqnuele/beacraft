@@ -139,4 +139,4 @@ live-test:
 ## live-brain: gli scenari visti dal client di projectBEA (BEA=../projectBEA)
 .PHONY: live-brain
 live-brain:
-	@cd "$(or $(BEA),../projectBEA)" && uv run python "$(CURDIR)/tools/live/brain.py"
+	@cd "$(or $(BEA),../projectBEA)" && uv run python "$(CURDIR)/tools/live/brain.py" $(ARGS)

@@ -181,6 +181,134 @@ def e18b(c: Ctx, row: Row) -> None:
     _wall(c, row, WALL_FAR)
 
 
+@scenario("E-replace", "place", "place_block with replace on a cell stone fills",
+          "breaks the stone, places the block there")
+def e_replace(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 0), "stone")
+    c.w.give("cobblestone", 8)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=2, y=FEET, z=0, block="cobblestone", replace=True)
+    placed = c.w.is_block((2, FEET, 0), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = placed and succeeded(p)
+
+
+@scenario("E-body", "place", "place_block on the cell she stands in",
+          "steps aside and places it")
+def e_body(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 8)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=0, y=FEET, z=0, block="cobblestone")
+    placed = c.w.is_block((0, FEET, 0), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = placed and succeeded(p)
+
+
+@scenario("E-table", "place", "place_block whose only support is a crafting table",
+          "placed on top of it, and the table screen is not opened")
+def e_table(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 0), "crafting_table")
+    c.w.give("cobblestone", 8)
+    c.fresh()
+    p, row.seconds = c.run("place_block", x=2, y=FEET + 1, z=0, block="cobblestone")
+    placed = c.w.is_block((2, FEET + 1, 0), "cobblestone")
+    state = c.fresh()
+    gui = bool((state.get("gui_state") or {}).get("is_open"))
+    row.said, row.world = text_of(p), f"placed={placed} gui={gui}"
+    row.ok = placed and succeeded(p) and not gui
+
+
+# each: (id, item to give, block asked for, cells that set it up)
+ORIENTED = [
+    ("O-door", "oak_door", "oak_door[facing=south]", []),
+    ("O-stairs", "oak_stairs", "oak_stairs[facing=east,half=top]", [((2, FEET + 1, 0), "stone")]),
+    ("O-log", "oak_log", "oak_log[axis=x]", [((3, FEET, 0), "stone")]),
+    ("O-chest", "chest", "chest[facing=west]", []),
+    ("O-furnace", "furnace", "furnace[facing=north]", []),
+    ("O-slab", "oak_slab", "oak_slab[type=top]", [((2, FEET + 1, 0), "stone")]),
+    ("O-trapdoor", "oak_trapdoor", "oak_trapdoor[facing=north,half=top]", [((2, FEET, 1), "stone")]),
+    ("O-bed", "red_bed", "red_bed[facing=east]", []),
+    ("O-torch", "torch", "wall_torch[facing=east]", [((1, FEET, 0), "stone")]),
+    ("O-gate", "oak_fence_gate", "oak_fence_gate[facing=south]", []),
+]
+
+
+def _oriented(item: str, block: str, setup: list) -> Callable[[Ctx, Row], None]:
+    def run(c: Ctx, row: Row) -> None:
+        for cell, what in setup:
+            c.w.set_block(cell, what)
+        c.w.give(item, 2)
+        c.fresh()
+        p, row.seconds = c.run("place_block", x=2, y=FEET, z=0, block=block)
+        exact = c.w.is_block((2, FEET, 0), block)
+        row.said, row.world = text_of(p), f"exact={exact}"
+        row.ok = exact and succeeded(p)
+    return run
+
+
+for _sid, _item, _block, _setup in ORIENTED:
+    scenario(_sid, "orient", f"place_block {_block}", "placed with exactly that state")(
+        _oriented(_item, _block, _setup))
+
+
+# --- building ----------------------------------------------------------------
+
+WALL_OPS = {"origin": {"x": -2, "y": FEET, "z": 12},
+            "ops": [{"op": "fill", "from": [0, 0, 0], "to": [4, 2, 0], "block": "cobblestone"}]}
+
+
+@scenario("B-wall", "build", "build: the 5x3 wall 12 blocks away, as one fill op",
+          "SUCCESS, 15/15 cells, walking there on her own")
+def b_wall(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 64)
+    c.fresh()
+    p, row.seconds = c.run("build", timeout=620.0, **WALL_OPS)
+    placed = c.w.placed(WALL_FAR, "cobblestone")
+    row.said, row.world = text_of(p), f"placed {placed}/15"
+    row.ok = placed == 15 and succeeded(p)
+
+
+@scenario("B-dry", "build", "build dry_run with 10 of the 15 cobblestone the wall takes",
+          "says 5 are missing, places nothing")
+def b_dry(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 10)
+    c.fresh()
+    p, row.seconds = c.run("build", dry_run=True, **WALL_OPS)
+    placed = c.w.placed(WALL_FAR, "cobblestone")
+    row.said, row.world = text_of(p), f"placed {placed}/15"
+    row.ok = placed == 0 and succeeded(p) and "missing: 5 cobblestone" in text_of(p)
+
+
+@scenario("B-float", "build", "build a row whose only support is a cell the build lacks material for",
+          "places what it can and counts every cell it had no block for as missing")
+def b_float(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 2)
+    c.fresh()
+    # a post of three, then a beam of three off its top: 6 cobblestone, she has 2
+    args = {"origin": {"x": 3, "y": FEET, "z": 0},
+            "ops": [{"op": "fill", "from": [0, 0, 0], "to": [0, 2, 0], "block": "cobblestone"},
+                    {"op": "fill", "from": [1, 2, 0], "to": [3, 2, 0], "block": "cobblestone"}]}
+    p, row.seconds = c.run("build", timeout=620.0, **args)
+    placed = c.w.placed([(3, FEET, 0), (3, FEET + 1, 0)], "cobblestone")
+    said = text_of(p)
+    row.said, row.world = said, f"post {placed}/2"
+    row.ok = placed == 2 and result_of(p) == "FAILURE_INCOMPLETE" and "missing 4 cobblestone" in said
+
+
+@scenario("B-clear", "build", "build a doorway through a stone wall: two air cells",
+          "breaks exactly those two, SUCCESS")
+def b_clear(c: Ctx, row: Row) -> None:
+    c.w.fill((-1, FEET, 3), (1, FEET + 2, 3), "stone")
+    c.w.give("stone_pickaxe")
+    c.fresh()
+    args = {"origin": {"x": 0, "y": FEET, "z": 3}, "palette": {".": "air"}, "layers": [["."], ["."]]}
+    p, row.seconds = c.run("build", timeout=620.0, **args)
+    open_ = c.w.placed([(0, FEET, 3), (0, FEET + 1, 3)], "air")
+    kept = c.w.placed([(-1, FEET, 3), (1, FEET, 3), (0, FEET + 2, 3)], "stone")
+    row.said, row.world = text_of(p), f"opened {open_}/2 kept {kept}/3"
+    row.ok = open_ == 2 and kept == 3 and succeeded(p)
+
+
 # --- mining ------------------------------------------------------------------
 
 @scenario("E7", "mine", "mine_block stone 4 blocks away",

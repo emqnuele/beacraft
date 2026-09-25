@@ -61,4 +61,17 @@ class StandingSpotsTest {
         assertFalse(StandingSpots.exposed(new BlockPos(0, -3, 0), world));
         assertTrue(StandingSpots.exposed(new BlockPos(0, 0, 0), world));
     }
+
+    @Test
+    @DisplayName("a click reaches a ceiling six up, as vanilla measures it; the centre measure does not")
+    void boxReach() {
+        FakeWorld world = FakeWorld.flatGroundAt(0);
+        BlockPos ceiling = new BlockPos(0, 7, 0);
+        assertFalse(StandingSpots.reaches(new BlockPos(0, 1, 0), ceiling, StandingSpots.REACH));
+        assertTrue(StandingSpots.reachesBox(new BlockPos(0, 1, 0), ceiling, StandingSpots.BOX_REACH));
+        assertFalse(StandingSpots.reachesBox(new BlockPos(0, 1, 0), ceiling.above(), StandingSpots.BOX_REACH));
+        assertTrue(StandingSpots.around(ceiling, world, StandingSpots.REACH, BlockPos.ZERO).isEmpty());
+        assertEquals(List.of(new BlockPos(0, 1, 0)),
+                StandingSpots.within(ceiling, world, StandingSpots.BOX_REACH, new BlockPos(5, 1, 5)));
+    }
 }

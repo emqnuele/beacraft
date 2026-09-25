@@ -42,11 +42,14 @@ public class MoveSkill implements Skill {
 
     private boolean allowPillaring = true;
     private boolean allowBridging = true;
+    private boolean allowMining = true;
 
     /** Close enough: the target block itself is often occupied or unstandable. */
     private static final double ARRIVAL_TOLERANCE = 1.5;
     private static final int MAX_REPLANS = 3;
     private static final int STUCK_TICKS = 40;
+    // a fresh plan that still gains no ground this many times over: walled in, not unlucky
+    private static final int MAX_STALLS = 4;
     /** A tick has to gain this much ground before it counts as progress. */
     private static final double MIN_PROGRESS = 0.25;
     /** Degrees per tick the head may turn. Matches the walk we drive ourselves. */
@@ -54,6 +57,8 @@ public class MoveSkill implements Skill {
 
     private boolean partialPath = false;
     private int replans = 0;
+    private int stalls = 0;
+    private boolean stuck = false;
     private double closestApproach = Double.MAX_VALUE;
     private PathResult.Status lastStatus = PathResult.Status.FAILED;
     private PathPlanner planner;
@@ -70,6 +75,8 @@ public class MoveSkill implements Skill {
         this.lastDistance = -1;
         this.partialPath = false;
         this.replans = 0;
+        this.stalls = 0;
+        this.stuck = false;
         this.closestApproach = Double.MAX_VALUE;
         this.lastStatus = PathResult.Status.FAILED;
         this.planRequested = false;
@@ -83,6 +90,8 @@ public class MoveSkill implements Skill {
                     : true;
             boolean userAllowedBridging = params.has("allowBridging") ? params.get("allowBridging").getAsBoolean()
                     : true;
+            // the placer walks without digging: a path through the build would take it apart
+            this.allowMining = !params.has("allowMining") || params.get("allowMining").getAsBoolean();
 
             // Check Inventory for blocks
             boolean hasBlocks = hasBuildingBlocks(client);
@@ -188,7 +197,7 @@ public class MoveSkill implements Skill {
         switch (state) {
             case CALCULATING:
                 if (!planRequested) {
-                    PathOptions options = new PathOptions(true, allowPillaring, allowBridging,
+                    PathOptions options = new PathOptions(allowMining, allowPillaring, allowBridging,
                             PathOptions.DEFAULT_MAX_FALL, PathOptions.DEFAULT_MAX_NODES);
                     planner = Planners.forClient(client);
                     planner.request(client.player.blockPosition(), targetPos, options);
@@ -227,9 +236,17 @@ public class MoveSkill implements Skill {
 
                 PathNode targetNode = currentPath.get(pathIndex);
                 if (progress.tick(distanceTo(client, targetNode))) {
-                    LOGGER.warn("No ground gained towards " + targetNode.pos + " for "
-                            + STUCK_TICKS + " ticks, replanning");
                     stopSubSkill(client);
+                    if (++stalls >= MAX_STALLS) {
+                        LOGGER.warn("No ground gained towards " + targetNode.pos + " after " + stalls
+                                + " fresh plans; giving up");
+                        stuck = true;
+                        this.result = "FAILURE";
+                        finished();
+                        return;
+                    }
+                    LOGGER.warn("No ground gained towards " + targetNode.pos + " for "
+                            + STUCK_TICKS + " ticks, replanning (" + stalls + "/" + MAX_STALLS + ")");
                     progress.reset();
                     state = State.CALCULATING;
                     planRequested = false;
@@ -317,6 +334,7 @@ public class MoveSkill implements Skill {
 
         PathNode done = currentPath.get(Math.min(next, currentPath.size()) - 1);
         pathIndex = next;
+        stalls = 0;
         progress.reset();
 
         boolean shouldStop = true;
@@ -628,6 +646,11 @@ public class MoveSkill implements Skill {
         }
         if ("SUCCESS".equals(result)) {
             return "Arrived at " + com.example.beacraft.utils.Fmt.pos(targetPos) + ".";
+        }
+        if (stuck) {
+            return "Stuck on the way to " + com.example.beacraft.utils.Fmt.pos(targetPos)
+                    + (lastDistance >= 0 ? ", " + com.example.beacraft.utils.Fmt.num(lastDistance) + " blocks short" : "")
+                    + ": the path is there but her body cannot follow it (walled in, or wedged).";
         }
         return switch (lastStatus) {
             case FAILED -> "No route at all towards " + com.example.beacraft.utils.Fmt.pos(targetPos) + ": walled in, or every way there is lethal.";

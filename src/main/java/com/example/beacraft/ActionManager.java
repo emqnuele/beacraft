@@ -30,7 +30,7 @@ public class ActionManager {
             "find_block", "pillar_up", "mine_down", "bridge", "craft_item", "use_block",
             "smelt_item", "store_item", "retrieve_item", "equip_item", "discard_item",
             "eat_food", "attack_entity", "check_death_log", "request_screenshot", "chat",
-            "goto_player", "follow_player", "give_item", "pickup_items")));
+            "goto_player", "follow_player", "give_item", "pickup_items", "build")));
 
     /**
      * Actions that only read, speak or turn the head. They run next to whatever
@@ -248,6 +248,8 @@ public class ActionManager {
                 return new GiveSkill();
             case "pickup_items":
                 return new PickupSkill();
+            case "build":
+                return new BuildSkill();
             case "stop_moving":
                 // answered before any skill is made: it stops, it does not start
                 return null;

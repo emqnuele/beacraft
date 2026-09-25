@@ -11,7 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * Where the bridge listens, from config/beacraft.json.
+ * Where the bridge listens, and the few behaviours an owner may change, from
+ * config/beacraft.json.
  *
  * The port was hardcoded to 8080, which is the busiest port on any developer's
  * machine: when something else already held it the server failed silently and
@@ -27,17 +28,36 @@ public final class BeaCraftConfig {
 
     public static final String DEFAULT_BARITONE_MODE = "full";
     public static final boolean DEFAULT_BARITONE_DEBUG_RENDER = false;
+    // a player cannot click on thin air; servers with an anticheat kick for it
+    public static final boolean DEFAULT_ALLOW_AIR_PLACE = false;
+
+    // what the skills read; the defaults until load() has run
+    private static volatile BeaCraftConfig current = new BeaCraftConfig(DEFAULT_HOST, DEFAULT_PORT,
+            DEFAULT_BARITONE_MODE, DEFAULT_BARITONE_DEBUG_RENDER, DEFAULT_ALLOW_AIR_PLACE);
 
     private final String host;
     private final int port;
     private final String baritoneMode;
     private final boolean baritoneDebugRender;
+    private final boolean allowAirPlace;
 
-    private BeaCraftConfig(String host, int port, String baritoneMode, boolean baritoneDebugRender) {
+    private BeaCraftConfig(String host, int port, String baritoneMode, boolean baritoneDebugRender,
+            boolean allowAirPlace) {
         this.host = host;
         this.port = port;
         this.baritoneMode = baritoneMode;
         this.baritoneDebugRender = baritoneDebugRender;
+        this.allowAirPlace = allowAirPlace;
+    }
+
+    /** The configuration the mod started with. */
+    public static BeaCraftConfig current() {
+        return current;
+    }
+
+    /** May a block go where nothing holds it up, as if clicked on thin air. */
+    public boolean allowAirPlace() {
+        return allowAirPlace;
     }
 
     /** off, plan or full: how much of the walking Baritone is allowed to do. */
@@ -64,6 +84,7 @@ public final class BeaCraftConfig {
         int port = DEFAULT_PORT;
         String baritoneMode = DEFAULT_BARITONE_MODE;
         boolean baritoneDebugRender = DEFAULT_BARITONE_DEBUG_RENDER;
+        boolean allowAirPlace = DEFAULT_ALLOW_AIR_PLACE;
 
         if (Files.exists(path)) {
             try {
@@ -81,28 +102,33 @@ public final class BeaCraftConfig {
                     if (json.has("baritoneDebugRender")) {
                         baritoneDebugRender = json.get("baritoneDebugRender").getAsBoolean();
                     }
+                    if (json.has("allowAirPlace")) {
+                        allowAirPlace = json.get("allowAirPlace").getAsBoolean();
+                    }
                 }
             } catch (Exception e) {
                 LOGGER.error("Could not read " + path + ", falling back to defaults.", e);
             }
         } else {
-            write(path, host, port, baritoneMode, baritoneDebugRender);
+            write(path, host, port, baritoneMode, baritoneDebugRender, allowAirPlace);
         }
 
         // the property still wins: it is how you run two clients on one machine
         host = System.getProperty("beacraft.host", host);
         port = Integer.getInteger("beacraft.port", port);
 
-        return new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender);
+        current = new BeaCraftConfig(host, port, baritoneMode, baritoneDebugRender, allowAirPlace);
+        return current;
     }
 
     private static void write(Path path, String host, int port, String baritoneMode,
-            boolean baritoneDebugRender) {
+            boolean baritoneDebugRender, boolean allowAirPlace) {
         JsonObject json = new JsonObject();
         json.addProperty("host", host);
         json.addProperty("port", port);
         json.addProperty("baritoneMode", baritoneMode);
         json.addProperty("baritoneDebugRender", baritoneDebugRender);
+        json.addProperty("allowAirPlace", allowAirPlace);
         try {
             Files.createDirectories(path.getParent());
             Files.writeString(path, GSON.toJson(json));

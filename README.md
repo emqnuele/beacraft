@@ -74,8 +74,9 @@ ground. A row passes when the action did what it is for and the mod said so
 truthfully. Every packet is recorded to `run-server/scenarios.jsonl`.
 
 `make live-brain BEA=../projectBEA` runs the scenarios that need projectBEA's
-own client, from that checkout, so they show exactly what the body model
-reads.
+own client and tools, from that checkout, so they show exactly what the body
+model reads: answers under reflexes, a template house through
+`build_template`, a tower through `build_script` (`ARGS="--only R-house"`).
 
 The live tests need a window and a GPU, so they are not part of CI.
 

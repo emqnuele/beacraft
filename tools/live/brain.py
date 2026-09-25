@@ -8,6 +8,7 @@ Runs inside a projectBEA checkout so its client is the one under test:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
 import sys
@@ -19,7 +20,13 @@ from rcon import Rcon
 from world import FEET, World
 
 try:
+    from src.core.skills.minecraft.blueprint import expand, from_template, split_state
+    from src.core.skills.minecraft.building import load_templates, with_door_facing
+    from src.core.skills.minecraft.buildscript import preview
     from src.core.skills.minecraft.client import MinecraftClient
+    from src.core.skills.minecraft.notebook import Notebook
+    from src.core.skills.minecraft.state import count_items
+    from src.core.skills.minecraft.tools import build_minecraft_tools
 except ImportError:
     sys.exit("run this from a projectBEA checkout: make live-brain BEA=../projectBEA")
 
@@ -61,13 +68,85 @@ async def r_b(c: MinecraftClient, w: World) -> tuple[str, bool]:
     return f"move_to -> {obs!r} at x={x:.1f}", honest
 
 
+def _right(w: World, cell: tuple[int, int, int], block: str) -> bool:
+    """The cell holds what the build asked for, by the build's own rule for 'good enough'."""
+    name = split_state(block)[0]
+    if name == "torch":
+        return w.is_block(cell, "torch") or w.is_block(cell, "wall_torch")
+    return w.is_block(cell, name)
+
+
+def _score(w: World, cells: dict) -> tuple[int, list[str]]:
+    wrong = [f"{c} {b}" for c, b in sorted(cells.items()) if not _right(w, c, b)]
+    return len(cells) - len(wrong), wrong
+
+
+HOUSE_KIT = {"spruce_planks": 64, "spruce_log": 8, "torch": 4, "white_bed": 1, "spruce_door": 1,
+             "chest": 1, "iron_shovel": 1}
+
+
+async def r_house(c: MinecraftClient, w: World) -> tuple[str, bool]:
+    """build_template small_wood_house on flat ground, materials given: at least 95% of cells right."""
+    for item, n in HOUSE_KIT.items():
+        w.give(item, n)
+    await asyncio.sleep(2.5)
+    registry = build_minecraft_tools(c, Notebook())
+    inventory = count_items(c.latest_state)
+    t0 = time.time()
+    said = await registry.get("build_template").handler(name="small_wood_house", x=3, y=FEET, z=3)
+    seconds = time.time() - t0
+    args = from_template(with_door_facing(load_templates()["small_wood_house"]), 3, FEET, 3, 0, inventory)
+    cells = expand(args).cells
+    right, wrong = _score(w, cells)
+    door = w.is_block((5, FEET, 8), "spruce_door[facing=north,half=lower]")
+    bed = [f for f in ("north", "south", "east", "west") if w.is_block((5, FEET, 4), f"white_bed[facing={f}]")]
+    ok = right >= 0.95 * len(cells) and said.startswith(("SUCCESS", "FAILURE_INCOMPLETE"))
+    return (f"{right}/{len(cells)} right in {seconds:.0f}s; door facing north={door}; bed foot facing={bed}; "
+            f"wrong={wrong[:6]}; said={said!r}"), ok
+
+
+TOWER = """
+for y in range(6):
+    walls(0, y, 0, 4, y, 4, 'cobblestone')
+fill(0, 6, 0, 4, 6, 4, 'oak_planks')
+set(2, 0, 0, 'air')
+set(2, 1, 0, 'air')
+"""
+
+
+async def r_tower(c: MinecraftClient, w: World) -> tuple[str, bool]:
+    """The D.7 tower through build_script: preview, then confirm; at least 95% of cells right."""
+    w.give("cobblestone", 128)
+    w.give("oak_planks", 32)
+    await asyncio.sleep(2.5)
+    registry = build_minecraft_tools(c, Notebook())
+    tool = registry.get("build_script").handler
+    shown = await tool(code=TOWER, x=-8, y=FEET, z=-8)
+    t0 = time.time()
+    said = await tool(code=TOWER, x=-8, y=FEET, z=-8, confirm=True)
+    seconds = time.time() - t0
+    args, _bp, _text = preview(TOWER, -8, FEET, -8, 0, {})
+    cells = expand(args).cells
+    right, wrong = _score(w, cells)
+    ok = shown.startswith("PREVIEW") and right >= 0.95 * len(cells)
+    return f"{right}/{len(cells)} right in {seconds:.0f}s; wrong={wrong[:6]}; said={said!r}", ok
+
+
+SCENARIOS = {"R-A": r_a, "R-B": r_b, "R-house": r_house, "R-tower": r_tower}
+
+
 async def main() -> None:
     w = World(Rcon())
     c = MinecraftClient("ws://127.0.0.1:8080", asyncio.get_running_loop())
     c.connect()
     await asyncio.wait_for(c.wait_until_ready(), 20)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="", help="comma-separated ids, e.g. R-house,R-tower")
+    only = [x for x in ap.parse_args().only.split(",") if x]
     ok_all = True
-    for name, fn in (("R-A", r_a), ("R-B", r_b)):
+    for name, fn in SCENARIOS.items():
+        if only and name not in only:
+            continue
         w.reset()
         await asyncio.sleep(1.5)
         said, ok = await fn(c, w)

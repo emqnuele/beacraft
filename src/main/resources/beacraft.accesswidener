@@ -1,0 +1,4 @@
+accessWidener v2 official
+
+# the placer asks vanilla which state a click would make before it clicks
+accessible method net/minecraft/world/item/BlockItem getPlacementState (Lnet/minecraft/world/item/context/BlockPlaceContext;)Lnet/minecraft/world/level/block/state/BlockState;

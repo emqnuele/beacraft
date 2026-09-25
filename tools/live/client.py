@@ -5,20 +5,29 @@
 """The BeaCraft client from source, joined straight to the local test server.
 
     uv run tools/live/client.py
+    uv run tools/live/client.py --baritone ~/Downloads/baritone-api-fabric-1.19.0.jar --mode plan
 
 Writes the options that keep a test client from pausing, beeping or asking
 questions into run/options.txt, then runs `gradlew runClient` as player `Bea`.
+With --baritone the Baritone mod jar goes into run/mods and --mode sets
+`baritoneMode`; without it any Baritone jar is taken out of run/mods, so a run
+says plainly which of the two it tests.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OPTIONS = ROOT / "run" / "options.txt"
+MODS = ROOT / "run" / "mods"
+CONFIG = ROOT / "run" / "config" / "beacraft.json"
 JAVA_HOME = ROOT / ".jdk" / "current"
 
 # a client that pauses when it loses focus stops every skill mid-tick
@@ -51,10 +60,31 @@ def write_options() -> None:
     OPTIONS.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+def set_baritone(jar: str | None, mode: str) -> None:
+    MODS.mkdir(parents=True, exist_ok=True)
+    for old in MODS.glob("baritone*.jar"):
+        old.unlink()
+    if jar:
+        src = Path(jar).expanduser()
+        if not src.is_file():
+            sys.exit(f"no Baritone jar at {src}")
+        shutil.copy2(src, MODS / src.name)
+    config = json.loads(CONFIG.read_text(encoding="utf-8")) if CONFIG.exists() else {}
+    config["baritoneMode"] = mode
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    print(f"baritone: {'installed from ' + str(jar) if jar else 'not installed'}, mode {mode}")
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--baritone", help="the Baritone mod jar to run the client with")
+    ap.add_argument("--mode", default="full", choices=["off", "plan", "full"], help="baritoneMode")
+    opts = ap.parse_args()
     if not (JAVA_HOME / "bin" / "java").exists():
         sys.exit("no portable JDK: run `make setup` first")
     write_options()
+    set_baritone(opts.baritone, opts.mode)
     env = dict(os.environ, JAVA_HOME=str(JAVA_HOME))
     args = "--quickPlayMultiplayer 127.0.0.1:25565 --username Bea --width 854 --height 480"
     sys.exit(subprocess.call(

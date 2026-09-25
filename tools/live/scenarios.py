@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import subprocess
 import sys
@@ -82,6 +83,18 @@ class Ctx:
         if self.mod.state.get("is_busy"):
             self.mod.run("stop_moving", timeout=3.0)
         time.sleep(0.8)
+
+    def settled_pos(self, timeout: float = 3.0) -> tuple[float, float, float]:
+        # the server trails the client by a tick or two at walk speed; judge where she settled
+        x, _, z = self.w.pos()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.15)
+            latest = self.w.pos()
+            if (math.floor(latest[0]), math.floor(latest[2])) == (math.floor(x), math.floor(z)):
+                return latest
+            x, _, z = latest
+        return latest
 
 
 def result_of(p: Packet | None) -> str:
@@ -749,6 +762,27 @@ def e12(c: Ctx, row: Row) -> None:
     row.ok = succeeded(p) and x >= 19
 
 
+@scenario("E-prefix", "protocol", "chat starting with the Baritone prefix",
+          "refused while Baritone is installed, sent otherwise; never eaten silently")
+def e_prefix(c: Ctx, row: Row) -> None:
+    c.fresh()
+    probe = "#phase8-probe"
+    log = ROOT / "run-server" / "server.log"
+    mark = log.stat().st_size if log.exists() else 0
+    p, row.seconds = c.run("chat", message=probe)
+    time.sleep(1.0)
+    with log.open("rb") as f:
+        f.seek(mark)
+        delivered = probe.encode() in f.read()
+    said = text_of(p)
+    if (c.mod.handshake or {}).get("baritone_installed"):
+        row.said, row.world = said, f"reached_server={delivered}"
+        row.ok = result_of(p) == "FAILURE_BARITONE_PREFIX" and not delivered
+    else:
+        row.said, row.world = said, f"reached_server={delivered}"
+        row.ok = succeeded(p) and delivered
+
+
 @scenario("E13", "protocol", "check_death_log", "a real answer with a readable message")
 def e13(c: Ctx, row: Row) -> None:
     t0 = c.mod.send("check_death_log")
@@ -806,7 +840,7 @@ def m_glass(c: Ctx, row: Row) -> None:
     c.w.give("stone_pickaxe", 1)
     c.fresh()
     p, row.seconds = c.run("move_to", timeout=60.0, x=10, y=FEET, z=0)
-    x, _, z = c.w.pos()
+    x, _, z = c.settled_pos()
     glass = c.w.placed([(9, FEET, 0), (9, FEET + 1, 0)], "glass")
     row.said, row.world = text_of(p), f"x={x:.1f} z={z:.1f} glass={glass}/2"
     row.ok = succeeded(p) and glass == 2 and int(x) == 10 and int(z) == 0

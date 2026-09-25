@@ -42,6 +42,7 @@ public class BeaCraftMod implements ClientModInitializer {
     private void onClientTick(net.minecraft.client.Minecraft client) {
         if (client.player == null)
             return;
+        com.example.beacraft.utils.Planners.prepare();
 
         boolean connected = server != null && server.hasActiveConnections();
 

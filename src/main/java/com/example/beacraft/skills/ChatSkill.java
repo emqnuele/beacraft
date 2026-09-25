@@ -9,14 +9,22 @@ public class ChatSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-chat");
     private boolean finished = false;
     private String result = "SUCCESS";
+    private String message = "the chat action needs a message.";
 
     @Override
     public void start(JsonObject params, Minecraft client) {
         if (params.has("message")) {
             String msg = params.get("message").getAsString();
-            if (client.player != null) {
+            String prefix = com.example.beacraft.utils.Planners.baritonePrefix();
+            if (prefix != null && !prefix.isEmpty() && msg.startsWith(prefix)) {
+                // Baritone would run it as a command and nobody would read it
+                result = "FAILURE_BARITONE_PREFIX";
+                message = "a chat line starting with '" + prefix + "' is a Baritone command on this client; say it"
+                        + " without the '" + prefix + "'.";
+            } else if (client.player != null) {
                 LOGGER.info("Sending chat message: " + msg);
                 client.player.connection.sendChat(msg);
+                message = "said in chat: " + msg;
             }
         } else {
             LOGGER.warn("Chat action missing 'message' parameter");
@@ -45,7 +53,7 @@ public class ChatSkill implements Skill {
     @Override
     public JsonObject getFeedback() {
         JsonObject json = new JsonObject();
-        json.addProperty("message", "Chat packet sent");
+        json.addProperty("message", message);
         return json;
     }
 

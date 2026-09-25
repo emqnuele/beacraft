@@ -123,10 +123,10 @@ publish: build
 live-server: setup
 	@uv run tools/live/server.py $(ARGS)
 
-## live-client: il client con la mod, da sorgente, entra nel server di test come Bea
+## live-client: il client con la mod, da sorgente, entra nel server di test come Bea (ARGS="--baritone jar --mode plan")
 .PHONY: live-client
 live-client: setup
-	@uv run tools/live/client.py
+	@uv run tools/live/client.py $(ARGS)
 
 ## live-test: gli scenari live, mod contro mondo (ARGS="--only place,mine")
 .PHONY: live-test

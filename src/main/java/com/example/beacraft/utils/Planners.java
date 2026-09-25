@@ -83,6 +83,37 @@ public final class Planners {
         return mode == Mode.FULL ? "baritone" : "baritone-plan";
     }
 
+    private static boolean tamed;
+
+    /**
+     * Once Baritone is loaded, before anything else: its chat control off, in
+     * every mode, since with it on her own chat lines turn into its commands.
+     */
+    public static void prepare() {
+        if (tamed || !baritoneInstalled()) {
+            return;
+        }
+        tamed = true;
+        try {
+            BaritoneSettings.tame();
+            LOGGER.info("Baritone found: its chat control is off so her chat stays hers");
+        } catch (Throwable failure) {
+            LOGGER.warn("Baritone is installed but its settings could not be read", failure);
+        }
+    }
+
+    /** The prefix that makes a chat line a Baritone command on this client, or null. */
+    public static String baritonePrefix() {
+        if (!baritoneInstalled()) {
+            return null;
+        }
+        try {
+            return BaritoneSettings.commandPrefix();
+        } catch (Throwable failure) {
+            return null;
+        }
+    }
+
     public static PathPlanner forClient(Minecraft client) {
         if (baritoneActive()) {
             PathPlanner planner = baritonePlanner();

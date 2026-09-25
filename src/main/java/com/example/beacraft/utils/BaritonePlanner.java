@@ -13,6 +13,7 @@ import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -113,6 +114,11 @@ public final class BaritonePlanner implements PathPlanner {
         Settings settings = BaritoneAPI.getSettings();
         settings.allowBreak.value = options.allowMining();
         settings.allowPlace.value = options.allowBridging() || options.allowPillaring();
+        // the same blocks her own paths never break: doors, chests, beds, glass...
+        Minecraft client = Minecraft.getInstance();
+        if (client.level != null) {
+            settings.blocksToDisallowBreaking.value = new ArrayList<>(MinecraftWorldOracle.protectedSet(client.level));
+        }
 
         this.finished = null;
         this.calculationFailed = false;
@@ -150,7 +156,7 @@ public final class BaritonePlanner implements PathPlanner {
 
         IPath path = baritone.getPathingBehavior().getPath().orElse(null);
         if (path != null && !path.positions().isEmpty()) {
-            PathResult translated = translate(path);
+            PathResult translated = translate(path, goal);
             if (mode == Mode.PLAN) {
                 // we have what we came for; Baritone goes back to standing still
                 goal = null;
@@ -178,24 +184,29 @@ public final class BaritonePlanner implements PathPlanner {
      * Baritone hands back the squares to stand on; the skills need to know what
      * to do between them, which is read off the shape of each step.
      */
-    private static PathResult translate(IPath path) {
+    private static PathResult translate(IPath path, Goal goal) {
         List<BetterBlockPos> positions = path.positions();
         List<PathNode> nodes = new ArrayList<>(positions.size());
         PathNode previous = null;
+        WorldOracle world = new MinecraftWorldOracle(Minecraft.getInstance());
 
         for (int i = 1; i < positions.size(); i++) {
             BlockPos from = positions.get(i - 1);
             BlockPos to = positions.get(i);
-            PathNode node = new PathNode(to, actionBetween(from, to), previous,
+            PathNode node = new PathNode(to, actionBetween(from, to, world), previous,
                     previous == null ? 1 : previous.gCost + 1, 0);
             nodes.add(node);
             previous = node;
         }
 
-        return new PathResult(PathResult.Status.COMPLETE, nodes, positions.size());
+        // Baritone plans in segments: only a path that ends in the goal is the whole way
+        boolean whole = goal != null && goal.isInGoal(path.getDest());
+        return new PathResult(whole ? PathResult.Status.COMPLETE : PathResult.Status.PARTIAL, nodes,
+                path.getNumNodesConsidered());
     }
 
-    private static PathNode.ActionType actionBetween(BlockPos from, BlockPos to) {
+    /** What BeaCraft's walker has to do to get from one square to the next, read off the world. */
+    private static PathNode.ActionType actionBetween(BlockPos from, BlockPos to, WorldOracle world) {
         int dy = to.getY() - from.getY();
         boolean sameColumn = from.getX() == to.getX() && from.getZ() == to.getZ();
 
@@ -204,6 +215,13 @@ public final class BaritonePlanner implements PathPlanner {
         }
         if (dy < 0) {
             return sameColumn ? PathNode.ActionType.MINE_DOWN : PathNode.ActionType.FALL;
+        }
+        if (world.isOpenable(to) || world.isOpenable(to.above())) {
+            return PathNode.ActionType.OPEN;
+        }
+        // Baritone breaks what is in the way of a step; the walker has to be told
+        if (!world.isPassable(to) || !world.isPassable(to.above())) {
+            return PathNode.ActionType.MINE;
         }
         return PathNode.ActionType.WALK;
     }

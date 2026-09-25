@@ -51,6 +51,7 @@ public class MoveSkill implements Skill {
     // this plan still has its first try, the one that breaks nothing
     private boolean gentleFirst = true;
     private final java.util.Set<BlockPos> doorsOpened = new java.util.HashSet<>();
+    private final java.util.Set<BlockPos> doorsShut = new java.util.HashSet<>();
     private int doorWait = 0;
     private boolean nudged = false;
     private BlockPos nudgedAt;
@@ -266,6 +267,15 @@ public class MoveSkill implements Skill {
                 this.currentPath = plan.nodes();
                 this.pathIndex = 0;
                 this.state = planner.walksByItself() ? State.HANDED_OVER : State.FOLLOWING;
+                if (state == State.HANDED_OVER) {
+                    // Baritone opens doors itself; these are the ones to report if they end up open
+                    for (PathNode n : currentPath) {
+                        BlockPos door = n.action == PathNode.ActionType.OPEN ? closedDoor(n.pos, client) : null;
+                        if (door != null) {
+                            doorsShut.add(door);
+                        }
+                    }
+                }
                 this.progress.reset();
                 break;
 
@@ -318,6 +328,13 @@ public class MoveSkill implements Skill {
                     faceDirectionOfTravel(client);
                     return;
                 }
+                for (BlockPos door : doorsShut) {
+                    if (closedDoor(door, client) == null && doorsOpened.add(door)) {
+                        log.add("opened the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door))
+                                + " at " + com.example.beacraft.utils.Fmt.pos(door));
+                    }
+                }
+                doorsShut.clear();
                 reachedEndOfPath(client);
                 break;
 
@@ -347,6 +364,11 @@ public class MoveSkill implements Skill {
         stopSubSkill(client);
         double distance = Math.sqrt(client.player.blockPosition().distSqr(targetPos));
         lastDistance = distance;
+        LOGGER.info("Path ended at " + client.player.position() + " (" + pathIndex + "/"
+                + (currentPath != null ? currentPath.size() : 0) + " steps"
+                + (currentPath != null && !currentPath.isEmpty() ? ", last " + currentPath.get(currentPath.size() - 1).pos
+                        + " " + currentPath.get(currentPath.size() - 1).action : "") + "), "
+                + com.example.beacraft.utils.Fmt.num(distance) + " from " + targetPos);
 
         if (distance <= Math.max(range, ARRIVAL_TOLERANCE)) {
             this.result = "SUCCESS";
@@ -365,6 +387,12 @@ public class MoveSkill implements Skill {
             return;
         }
 
+        // a route that was there all along but could not be walked: worth one step aside
+        if (lastStatus == PathResult.Status.COMPLETE && nudge(client)) {
+            LOGGER.warn("Stopped " + com.example.beacraft.utils.Fmt.num(distance) + " blocks short of " + targetPos
+                    + "; stepping aside first");
+            return;
+        }
         LOGGER.warn("Stopped " + com.example.beacraft.utils.Fmt.num(distance) + " blocks short of " + targetPos);
         this.result = "FAILURE";
         finished();
@@ -547,7 +575,7 @@ public class MoveSkill implements Skill {
      * @return false when it already did, or there is no walk to get back to
      */
     public boolean nudge(Minecraft client) {
-        if (nudged || !mayNudge || state == State.FINISHED || state == State.HANDED_OVER) {
+        if (nudged || !mayNudge || state == State.FINISHED) {
             return false;
         }
         nudged = true;
@@ -761,6 +789,12 @@ public class MoveSkill implements Skill {
     }
 
     private void finished() {
+        if (state != State.FINISHED && planner != null) {
+            // Baritone's goal outlives the walk unless it is let go of: it went on walking her
+            // towards the last one in the middle of the next action (measured, mine_down)
+            planner.cancel();
+        }
+        planner = null;
         state = State.FINISHED;
         LOGGER.info("Smart Move action finished. Result: " + result);
     }

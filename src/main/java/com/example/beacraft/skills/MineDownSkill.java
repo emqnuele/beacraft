@@ -34,6 +34,11 @@ public class MineDownSkill implements Skill {
     private MineSkill mineSkill;
     private int waitTicks = 0;
     private String result = "SUCCESS";
+    private String message = "";
+    private double fallFrom;
+    private int fallTicks;
+    // a one-block drop takes a few ticks; this long and she is standing on something
+    private static final int MAX_FALL_TICKS = 40;
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -95,6 +100,16 @@ public class MineDownSkill implements Skill {
                 // Target block is directly below feet
                 BlockPos below = client.player.blockPosition().below();
 
+                String danger = danger(below, client);
+                if (danger != null) {
+                    result = "FAILURE_DANGER";
+                    message = "stopped after " + dugDepth + " of " + targetDepth + " blocks down: " + danger + ".";
+                    finished();
+                    return;
+                }
+
+                fallFrom = client.player.getY();
+                fallTicks = 0;
                 // Check if air
                 if (client.level.getBlockState(below).isAir()) {
                     // Already air? Just fall.
@@ -136,39 +151,54 @@ public class MineDownSkill implements Skill {
                 break;
 
             case FALLING:
-                // Wait until we drop
-                // We were at Y. We want to be at Y-1.
-                // Simple check: if block below feet is solid, we stop falling.
-                // But we just mined it.
-                // Wait a bit for physics to drop us?
-                if (client.player.onGround() && client.player.getY() < client.player.yOld) {
-                    // We landed on next block
-                    dugDepth++;
-                    state = State.PREPARE;
-                } else {
-                    // Force down? No, gravity works.
-                    // Just wait, but ensure we don't float.
-                    // If we are flying, stop flying.
-                    if (client.player.getAbilities().flying) {
-                        client.player.getAbilities().flying = false;
-                    }
+                // landed once she stands at least most of a block below where the dig began
+                fallTicks++;
+                if (client.player.getAbilities().flying) {
+                    client.player.getAbilities().flying = false;
                 }
-
-                // Timeout or check if we are stuck?
-                // For now, assume gravity works.
-                // If we are stuck in a block or something, manual intervention needed.
-                // But simple logic: if OnGround, we are ready for next layer.
-                // Note: isOnGround is true before we start falling?
-                // When block breaks, next tick physics applies.
-                // Allow a few ticks of grace.
-                if (waitTicks == 0 && client.level.getBlockState(client.player.blockPosition().below()).isAir()) {
-                    // We are falling
-                } else if (client.player.onGround()) {
-                    // We landed? Or haven't started falling?
-                    // If block below is air, we aren't really "on ground" securely.
+                if (client.player.onGround() && client.player.getY() <= fallFrom - 0.9) {
+                    dugDepth++;
+                    fallTicks = 0;
+                    state = State.PREPARE;
+                } else if (fallTicks > MAX_FALL_TICKS) {
+                    result = "FAILURE_STUCK";
+                    message = "the block under her went, but she did not drop: stopped after " + dugDepth
+                            + " of " + targetDepth + " blocks down.";
+                    finished();
+                    return;
                 }
                 break;
         }
+    }
+
+    // a fall deeper than this hurts; the pathfinder allows the same
+    private static final int SAFE_DROP = 3;
+
+    /** Why breaking the block under her feet would be a mistake, or null. */
+    private static String danger(BlockPos below, Minecraft client) {
+        com.example.beacraft.utils.WorldOracle world = new com.example.beacraft.utils.MinecraftWorldOracle(client);
+        for (net.minecraft.core.Direction side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            if (world.isHazard(below.relative(side))) {
+                return "lava or fire next to " + com.example.beacraft.utils.Fmt.pos(below);
+            }
+        }
+        int drop = 0;
+        BlockPos under = below.below();
+        while (world.isPassable(under) && !world.isWater(under) && !world.isHazard(under) && drop <= SAFE_DROP) {
+            drop++;
+            under = under.below();
+        }
+        if (world.isHazard(under)) {
+            return com.example.beacraft.utils.Hands.id(client.level.getBlockState(under)) + " under "
+                    + com.example.beacraft.utils.Fmt.pos(below);
+        }
+        if (world.isWater(under) && drop == 0) {
+            return "water under " + com.example.beacraft.utils.Fmt.pos(below);
+        }
+        if (drop > SAFE_DROP) {
+            return "a drop of more than " + SAFE_DROP + " blocks under " + com.example.beacraft.utils.Fmt.pos(below);
+        }
+        return null;
     }
 
     private void finished() {
@@ -194,12 +224,20 @@ public class MineDownSkill implements Skill {
         JsonObject json = new JsonObject();
         json.addProperty("target_depth", targetDepth);
         json.addProperty("dug_depth", dugDepth);
-        json.addProperty("message", "MineDown routine finished");
+        json.addProperty("message", message);
         return json;
     }
 
     @Override
     public String getResult() {
         return result;
+    }
+
+    @Override
+    public String message() {
+        if (!message.isEmpty()) {
+            return message;
+        }
+        return "dug " + dugDepth + " of " + targetDepth + " blocks down.";
     }
 }

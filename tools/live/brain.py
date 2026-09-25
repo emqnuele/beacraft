@@ -13,7 +13,9 @@ import asyncio
 import inspect
 import os
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.getcwd())
 
@@ -26,6 +28,7 @@ try:
     from src.core.skills.minecraft.buildscript import preview
     from src.core.skills.minecraft.client import MinecraftClient
     from src.core.skills.minecraft.notebook import Notebook
+    from src.core.skills.minecraft.places import Places
     from src.core.skills.minecraft.state import count_items
     from src.core.skills.minecraft.tools import build_minecraft_tools
 except ImportError:
@@ -160,7 +163,24 @@ async def r_craft(c: MinecraftClient, w: World) -> tuple[str, bool]:
             f"last={said[-1]!r}; pickaxe={got} table={table}"), ok
 
 
-SCENARIOS = {"R-A": r_a, "R-B": r_b, "R-house": r_house, "R-tower": r_tower, "R-craft": r_craft}
+async def r_places(c: MinecraftClient, w: World) -> tuple[str, bool]:
+    """remember_place where she stands, walk off, go_to_place back: she ends where she was."""
+    await asyncio.sleep(2.5)
+    with tempfile.TemporaryDirectory() as tmp:
+        book = Places(Path(tmp) / "places.json")
+        registry = build_minecraft_tools(c, Notebook(), places=book)
+        kept = await _call(registry, "remember_place", name="Spawn Spot")
+        away = await _call(registry, "move_to", x=12, y=FEET, z=6)
+        back = await _call(registry, "go_to_place", name="spawn spot")
+        saved = (Path(tmp) / "places.json").exists()
+    x, _, z = w.pos()
+    d = ((x - 0.5) ** 2 + (z - 0.5) ** 2) ** 0.5
+    ok = kept.startswith("remembered spawn_spot at (0, -57, 0)") and away.startswith("SUCCESS") \
+        and back.startswith("SUCCESS") and d <= 1.6 and saved
+    return f"kept={kept!r}; back={back!r}; now {d:.1f} from it; file={saved}", ok
+
+
+SCENARIOS = {"R-A": r_a, "R-B": r_b, "R-house": r_house, "R-tower": r_tower, "R-craft": r_craft, "R-places": r_places}
 
 
 async def main() -> None:

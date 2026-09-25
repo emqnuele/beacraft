@@ -389,15 +389,40 @@ def e_focus(c: Ctx, row: Row) -> None:
     row.world += f" frontmost={front}"
 
 
-@scenario("E-screen", "mine", "mine_block while a crafting table screen is open",
-          "SUCCESS in a couple of seconds")
+@scenario("E-screen", "mine", "use_block on a crafting table, then mine_block",
+          "the screen it opened is closed again, and the mining works at once")
 def e_screen(c: Ctx, row: Row) -> None:
     c.w.set_block((2, FEET, 1), "crafting_table")
     c.fresh()
-    c.run("use_block", timeout=10.0, x=2, y=FEET, z=1)
+    used, _ = c.run("use_block", timeout=10.0, x=2, y=FEET, z=1)
     time.sleep(0.5)
+    gui = bool((c.fresh().get("gui_state") or {}).get("is_open"))
     _mine_near(c, row)
-    row.world += f" screen_was={(c.mod.state.get('gui_state') or {}).get('type')}"
+    row.said = text_of(used) + " | " + row.said
+    row.world += f" screen_left_open={gui}"
+    row.ok = row.ok and not gui and "closed again" in text_of(used)
+
+
+@scenario("U-lever", "use", "use_block on a lever 2 blocks away",
+          "the lever is powered, and the answer says so")
+def u_lever(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 1), "lever[face=floor]")
+    c.fresh()
+    p, row.seconds = c.run("use_block", timeout=15.0, x=2, y=FEET, z=1)
+    on = c.w.is_block((2, FEET, 1), "lever[powered=true]")
+    row.said, row.world = text_of(p), f"powered={on}"
+    row.ok = succeeded(p) and on and "powered is now true" in text_of(p)
+
+
+@scenario("U-far", "use", "use_block on a lever 10 blocks away",
+          "walks into reach first; the old skill clicked from where she stood and said SUCCESS")
+def u_far(c: Ctx, row: Row) -> None:
+    c.w.set_block((10, FEET, 0), "lever[face=floor]")
+    c.fresh()
+    p, row.seconds = c.run("use_block", timeout=30.0, x=10, y=FEET, z=0)
+    on = c.w.is_block((10, FEET, 0), "lever[powered=true]")
+    row.said, row.world = text_of(p), f"powered={on}"
+    row.ok = succeeded(p) and on
 
 
 # --- finding -----------------------------------------------------------------
@@ -863,6 +888,36 @@ def m_sky(c: Ctx, row: Row) -> None:
     p, row.seconds = c.run("go_to_surface", timeout=20.0)
     row.said, row.world = text_of(p), ""
     row.ok = succeeded(p) and "already" in text_of(p) and row.seconds < 2
+
+
+@scenario("D-down", "move", "mine_down 2 on open ground with a pickaxe",
+          "two blocks lower")
+def d_down(c: Ctx, row: Row) -> None:
+    c.w.give("stone_pickaxe", 1)
+    c.fresh()
+    try:
+        p, row.seconds = c.run("mine_down", timeout=30.0, depth=2)
+        _, y, _ = c.w.pos()
+    finally:
+        c.w.restore_ground((-2, 0, -2), (2, 0, 2))
+    row.said, row.world = text_of(p), f"y={y:.1f}"
+    row.ok = succeeded(p) and abs(y - (FEET - 2)) < 0.01
+
+
+@scenario("D-lava", "move", "mine_down 3 with lava two blocks under her feet",
+          "FAILURE_DANGER before breaking anything; she stays where she stood")
+def d_lava(c: Ctx, row: Row) -> None:
+    c.w.give("stone_pickaxe", 1)
+    c.w.set_block((0, -59, 0), "lava")
+    c.fresh()
+    try:
+        p, row.seconds = c.run("mine_down", timeout=30.0, depth=3)
+        _, y, _ = c.w.pos()
+        grass = c.w.is_block((0, GROUND, 0), "grass_block")
+    finally:
+        c.w.restore_ground((-2, 0, -2), (2, 0, 2))
+    row.said, row.world = text_of(p), f"y={y:.1f} grass_kept={grass}"
+    row.ok = result_of(p) == "FAILURE_DANGER" and grass and abs(y - FEET) < 0.01
 
 
 @scenario("E16", "move", "pillar_up 3 with cobblestone", "SUCCESS, three blocks higher")

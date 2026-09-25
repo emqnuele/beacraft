@@ -363,7 +363,19 @@ public class GameStateGatherer {
         w.addProperty("light", level.getMaxLocalRawBrightness(feet));
         w.addProperty("block_light", level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet));
         w.addProperty("game_mode", client.gameMode != null ? client.gameMode.getPlayerMode().getName() : "unknown");
+        w.addProperty("server", serverName(client));
         return w;
+    }
+
+    /** Which world this is, so what she remembers of one is never looked for in another. */
+    private static String serverName(Minecraft client) {
+        if (client.getCurrentServer() != null) {
+            return client.getCurrentServer().ip;
+        }
+        if (client.getSingleplayerServer() != null) {
+            return "singleplayer:" + client.getSingleplayerServer().getWorldData().getLevelName();
+        }
+        return "unknown";
     }
 
     /** Blocks worth naming one by one; everything else becomes a tally. */

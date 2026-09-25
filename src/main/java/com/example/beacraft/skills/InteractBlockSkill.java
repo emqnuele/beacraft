@@ -1,125 +1,196 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.Hands;
+import com.example.beacraft.utils.MinecraftWorldOracle;
+import com.example.beacraft.utils.StandingSpots;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Right-clicks a block: a lever, a button, a door, a bell, a bed.
+ *
+ * <p>She walks into reach first and clicks the face turned towards her, and
+ * the answer says what the click changed. A click from out of reach used to
+ * answer "done" while the server ignored it. A screen it opens is closed again:
+ * chests, furnaces and tables have their own actions, and a screen left open
+ * lets go of every key the body holds.
+ */
 public class InteractBlockSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-interact");
 
-    private enum State {
-        START,
-        LOOKING,
-        INTERACT,
-        WAIT,
-        FINISHED
-    }
+    private static final int MAX_WALKS = 3;
+    // ticks for the server to answer the click with a new block state or a screen
+    private static final int SETTLE_TICKS = 10;
 
-    private State state = State.START;
-    private BlockPos targetPos;
-    private int timer = 0;
+    private enum State { APPROACH, WALKING, CLICK, WAIT, FINISHED }
+
+    private State state = State.FINISHED;
+    private BlockPos target;
+    private BlockState before;
+    private MoveSkill move;
+    private int walks;
+    private int timer;
+    private final Set<BlockPos> tried = new HashSet<>();
     private String result = "SUCCESS";
+    private String message = "";
+    private final List<String> log = new ArrayList<>();
 
     @Override
     public void start(JsonObject params, Minecraft client) {
         if (!params.has("x") || !params.has("y") || !params.has("z")) {
-            LOGGER.error("InteractBlockSkill missing parameters");
-            result = "FAILURE_MISSING_ARGS";
-            state = State.FINISHED;
+            finish("FAILURE_MISSING_ARGS", "use_block needs x, y and z.");
             return;
         }
-        int x = params.get("x").getAsInt();
-        int y = params.get("y").getAsInt();
-        int z = params.get("z").getAsInt();
-        targetPos = new BlockPos(x, y, z);
-        LOGGER.info("Starting InteractBlockSkill at " + targetPos);
-        state = State.START;
+        if (client.player == null || client.level == null) {
+            finish("FAILURE_NO_WORLD", "there is no world.");
+            return;
+        }
+        target = new BlockPos((int) Math.floor(params.get("x").getAsDouble()),
+                (int) Math.floor(params.get("y").getAsDouble()), (int) Math.floor(params.get("z").getAsDouble()));
+        if (client.level.getBlockState(target).isAir()) {
+            finish("FAILURE_NOTHING_THERE", "there is nothing at " + Fmt.pos(target) + " to use.");
+            return;
+        }
+        state = State.APPROACH;
     }
 
     @Override
     public void tick(Minecraft client) {
-        if (state == State.FINISHED)
+        if (state == State.FINISHED || client.player == null || client.level == null || client.gameMode == null) {
             return;
-        if (client.player == null || client.level == null)
-            return;
-
+        }
         switch (state) {
-            case START:
-                state = State.LOOKING;
-                break;
-
-            case LOOKING:
-                // Simple look at center of block
-                Vec3 targetCenter = new Vec3(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
-                lookAt(client, targetCenter);
-
-                // Allow a tick for rotation to "settle" or just proceed
-                timer = 2;
-                state = State.INTERACT;
-                break;
-
-            case INTERACT:
-                if (timer > 0) {
-                    timer--;
-                    break;
+            case APPROACH -> approach(client);
+            case WALKING -> {
+                move.tick(client);
+                if (move.isFinished()) {
+                    move = null;
+                    state = State.APPROACH;
                 }
-
-                // Perform interaction
-                // We need a BlockHitResult. We can construct one artificially pointing at the
-                // block.
-                // Or better, raycast? But we are close enough presumably.
-                // Let's explicitly target the TOP or SIDE face?
-                // Usually UP or NORTH/SOUTH etc depending on where we are.
-                // For simplicity: Direction.UP if generic, or calculated face.
-
-                BlockHitResult hitResult = new BlockHitResult(
-                        new Vec3(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5),
-                        Direction.UP,
-                        targetPos,
-                        false);
-
-                client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitResult);
-                client.player.swing(InteractionHand.MAIN_HAND);
-
-                timer = 10; // Wait to see if GUI opens
-                state = State.WAIT;
-                break;
-
-            case WAIT:
-                if (timer > 0)
-                    timer--;
-                else
-                    state = State.FINISHED;
-                break;
-
-            case FINISHED:
-                break;
+            }
+            case CLICK -> click(client);
+            case WAIT -> waitForIt(client);
+            default -> { }
         }
     }
 
-    private void lookAt(Minecraft client, Vec3 target) {
-        Vec3 playerPos = client.player.getEyePosition();
-        double dX = target.x - playerPos.x;
-        double dY = target.y - playerPos.y;
-        double dZ = target.z - playerPos.z;
-        double dist = Math.sqrt(dX * dX + dZ * dZ);
+    private void approach(Minecraft client) {
+        Hands.closeContainer(client);
+        if (client.player.isWithinBlockInteractionRange(target, 0.0)) {
+            state = State.CLICK;
+            return;
+        }
+        List<BlockPos> spots = new ArrayList<>(StandingSpots.within(target, new MinecraftWorldOracle(client),
+                StandingSpots.BOX_REACH, client.player.blockPosition()));
+        spots.removeIf(tried::contains);
+        if (walks >= MAX_WALKS || spots.isEmpty()) {
+            finish("FAILURE_OUT_OF_REACH", Fmt.pos(target) + " is " + Fmt.num(Math.sqrt(client.player.distanceToSqr(
+                    Vec3.atCenterOf(target)))) + " blocks away and there is nowhere to stand within reach of it.");
+            return;
+        }
+        walks++;
+        BlockPos spot = spots.get(0);
+        tried.add(spot);
+        move = new MoveSkill();
+        JsonObject p = new JsonObject();
+        p.addProperty("x", spot.getX());
+        p.addProperty("y", spot.getY());
+        p.addProperty("z", spot.getZ());
+        move.start(p, client);
+        log.add("walking to " + Fmt.pos(spot) + " to reach " + Fmt.pos(target));
+        state = State.WALKING;
+    }
 
-        float yaw = (float) (Math.atan2(dZ, dX) * 180.0 / Math.PI) - 90.0f;
-        float pitch = (float) (-(Math.atan2(dY, dist) * 180.0 / Math.PI));
+    private void click(Minecraft client) {
+        before = client.level.getBlockState(target);
+        Vec3 eyes = client.player.getEyePosition();
+        Vec3 centre = Vec3.atCenterOf(target);
+        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+        Vec3 hit = centre.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+        double dx = hit.x - eyes.x;
+        double dy = hit.y - eyes.y;
+        double dz = hit.z - eyes.z;
+        client.player.setYRot((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+        client.player.setXRot((float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
+        // crouched, the click would place what she holds instead of using the block
+        client.options.keyShift.setDown(false);
+        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, target,
+                false));
+        client.player.swing(InteractionHand.MAIN_HAND);
+        timer = SETTLE_TICKS;
+        state = State.WAIT;
+    }
 
-        client.player.setYRot(yaw);
-        client.player.setXRot(pitch);
+    private void waitForIt(Minecraft client) {
+        if (--timer > 0) {
+            return;
+        }
+        String name = Hands.id(before);
+        if (client.player.containerMenu != client.player.inventoryMenu) {
+            Hands.closeContainer(client);
+            finish("SUCCESS", "used " + name + " at " + Fmt.pos(target) + ": it opens a screen, closed again. For a"
+                    + " chest, furnace or table use view_container, store_item, smelt_item or craft_item.");
+            return;
+        }
+        BlockState now = client.level.getBlockState(target);
+        String changed = changes(before, now);
+        finish("SUCCESS", "used " + name + " at " + Fmt.pos(target)
+                + (changed.isEmpty() ? "; nothing about it changed." : ": " + changed + "."));
+    }
+
+    /** "open is now true, powered is now true", or "it is now X" when it became another block. */
+    private static String changes(BlockState before, BlockState now) {
+        if (before.getBlock() != now.getBlock()) {
+            return "it is now " + Hands.id(now);
+        }
+        List<String> out = new ArrayList<>();
+        for (Property<?> property : now.getProperties()) {
+            String a = valueName(before, property);
+            String b = valueName(now, property);
+            if (!a.equals(b)) {
+                out.add(property.getName() + " is now " + b);
+            }
+        }
+        return String.join(", ", out);
+    }
+
+    private static <T extends Comparable<T>> String valueName(BlockState s, Property<T> property) {
+        return property.getName(s.getValue(property));
+    }
+
+    private void finish(String code, String why) {
+        result = code;
+        message = why;
+        state = State.FINISHED;
+        LOGGER.info("use_block: " + code + " " + why);
     }
 
     @Override
     public void stop(Minecraft client) {
-        state = State.FINISHED;
+        if (move != null) {
+            move.stop(client);
+            move = null;
+        }
+        if (state != State.FINISHED) {
+            result = "INTERRUPTED";
+            message = "stopped before using " + (target != null ? Fmt.pos(target) : "the block") + ".";
+            state = State.FINISHED;
+        }
     }
 
     @Override
@@ -128,19 +199,29 @@ public class InteractBlockSkill implements Skill {
     }
 
     @Override
-    public JsonObject getFeedback() {
-        JsonObject json = new JsonObject();
-        if (targetPos != null) {
-            json.addProperty("x", targetPos.getX());
-            json.addProperty("y", targetPos.getY());
-            json.addProperty("z", targetPos.getZ());
-        }
-        json.addProperty("message", "Interaction complete");
-        return json;
+    public String getResult() {
+        return result;
     }
 
     @Override
-    public String getResult() {
-        return result;
+    public String message() {
+        return message;
+    }
+
+    @Override
+    public List<String> log() {
+        return log;
+    }
+
+    @Override
+    public JsonObject getFeedback() {
+        JsonObject json = new JsonObject();
+        json.addProperty("message", message);
+        if (target != null) {
+            json.addProperty("x", target.getX());
+            json.addProperty("y", target.getY());
+            json.addProperty("z", target.getZ());
+        }
+        return json;
     }
 }

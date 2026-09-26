@@ -179,7 +179,7 @@ def fix_legacy_game_versions(game_version: str, dry_run: bool) -> None:
 # --- github -----------------------------------------------------------------
 
 def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bool) -> None:
-    tag = f"v{version}"
+    tag = f"mc-mod-v{version}"
     existing = subprocess.run(["gh", "release", "view", tag, "-R", GITHUB_REPO],
                               capture_output=True, text=True)
     if existing.returncode == 0:
@@ -191,7 +191,9 @@ def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bo
 
     command = [
         "gh", "release", "create", tag, "-R", GITHUB_REPO,
-        "--title", f"Minecraft Mod {tag}", "--notes-file", str(notes),
+        "--title", f"Minecraft Mod v{version}", "--notes-file", str(notes),
+        # latest on projectBEA is the app's release, never a jar
+        "--latest=false",
         *[str(asset) for asset in assets],
     ]
     if dry_run:
@@ -200,6 +202,8 @@ def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bo
 
     subprocess.run(command, check=True)
     print(f"GitHub: https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
+    print(f"Now point projectBEA's README.md and docs/skills/minecraft.md at "
+          f"releases/tag/{tag.replace('+', '%2B')}: the jar links are pinned by hand.")
 
 
 # --- entry point ------------------------------------------------------------

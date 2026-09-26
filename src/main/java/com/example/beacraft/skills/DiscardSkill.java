@@ -1,6 +1,7 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.ItemQuery;
+import com.example.beacraft.utils.Pace;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
@@ -96,7 +97,7 @@ public class DiscardSkill implements Skill {
                         }
 
                         foundAny = true;
-                        timer = wholeStack ? 5 : 2;
+                        timer = Math.max(wholeStack ? 5 : 2, Pace.click());
                         return; // Check next tick (sequential dropping)
                     }
                 }

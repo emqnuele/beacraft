@@ -1,6 +1,7 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.Gaze;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.RotationUtils;
@@ -49,6 +50,8 @@ public class MineSkill implements Skill {
     // a block that has not broken in this long is not going to
     private static final int MAX_BREAK_TICKS = 400;
     private static final float AIM_SPEED = 12.0f;
+    // the longest the head may take to turn to a block before the swings start anyway
+    private static final int MAX_AIM_TICKS = 30;
     private static final int MAX_PILLAR = 12;
 
     private enum State { PREPARE, NAVIGATING, PILLARING, BREAKING, CONFIRMING, DESCENDING, PICKUP, FINISHED }
@@ -62,6 +65,8 @@ public class MineSkill implements Skill {
 
     private final ArrayDeque<BlockPos> queue = new ArrayDeque<>();
     private BlockPos target;
+    // the head has reached this block and the swings have begun
+    private boolean swinging;
     private int total;
     private int blocksMined;
     private final List<BlockPos> outOfReach = new ArrayList<>();
@@ -186,6 +191,7 @@ public class MineSkill implements Skill {
         if (inReach(client, target)) {
             Hands.hold(client, Hands.bestToolSlot(client.player.getInventory(), here));
             breakTicks = 0;
+            swinging = false;
             breaking = here.getBlock();
             onTop = client.level.getBlockState(target.above()).getBlock();
             state = State.BREAKING;
@@ -332,6 +338,12 @@ public class MineSkill implements Skill {
         double dz = aim.z - eyes.z;
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+        // eyes on the block before the first swing; the swings themselves never wait on the head
+        if (!swinging && !Gaze.turn(client, yaw, pitch) && breakTicks < MAX_AIM_TICKS) {
+            return;
+        }
+        swinging = true;
+        Gaze.steady(client);
         client.player.setYRot(RotationUtils.smoothAngle(client.player.getYRot(), yaw, AIM_SPEED));
         client.player.setXRot(RotationUtils.smoothAngle(client.player.getXRot(), pitch, AIM_SPEED));
 
@@ -369,6 +381,7 @@ public class MineSkill implements Skill {
             }
             log.add("the server put " + Fmt.pos(target) + " back; trying again");
             breakTicks = 0;
+            swinging = false;
             state = State.BREAKING;
             return;
         }

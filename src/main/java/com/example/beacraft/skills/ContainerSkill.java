@@ -1,8 +1,10 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Clicks;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.Inventories;
 import com.example.beacraft.utils.ItemQuery;
+import com.example.beacraft.utils.Pace;
 import com.example.beacraft.utils.Workstation;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -30,12 +32,11 @@ import java.util.TreeMap;
 public class ContainerSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-container");
 
-    private static final int CLICK_EVERY = 2;
     private static final int MAX_KINDS = 10;
 
     private enum Mode { STORE, RETRIEVE, VIEW }
 
-    private enum State { STATION, MOVE, LEAVE, FINISHED }
+    private enum State { STATION, MOVE, CLOSE, LEAVE, FINISHED }
 
     private Mode mode = Mode.VIEW;
     private State state = State.FINISHED;
@@ -55,6 +56,8 @@ public class ContainerSkill implements Skill {
     private int freeSlots;
     private int slots;
     private String problem = "";
+    // every click in the chest goes through the hand, at its pace
+    private final Clicks hand = new Clicks();
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -117,6 +120,10 @@ public class ContainerSkill implements Skill {
         if (state == State.FINISHED || client.player == null || client.gameMode == null) {
             return;
         }
+        if (!hand.idle()) {
+            hand.tick();
+            return;
+        }
         if (wait > 0) {
             wait--;
             return;
@@ -124,6 +131,7 @@ public class ContainerSkill implements Skill {
         switch (state) {
             case STATION -> atStation(client);
             case MOVE -> move(client);
+            case CLOSE -> close(client);
             case LEAVE -> leave(client);
             default -> { }
         }
@@ -140,12 +148,8 @@ public class ContainerSkill implements Skill {
         }
         if (station.ready()) {
             log.addAll(station.drain());
-            state = mode == Mode.VIEW ? State.LEAVE : State.MOVE;
-            if (mode == Mode.VIEW) {
-                look(client);
-                client.player.closeContainer();
-                station.leave();
-            }
+            hand.opened();
+            state = mode == Mode.VIEW ? State.CLOSE : State.MOVE;
         }
     }
 
@@ -188,55 +192,79 @@ public class ContainerSkill implements Skill {
         item = Hands.id(s);
         int left = wanted < 0 ? s.getCount() : wanted - moved;
         int got = now;
+        int from = source;
         if (left >= s.getCount()) {
-            client.gameMode.handleContainerInput(menu.containerId, source, 0, ContainerInput.QUICK_MOVE, client.player);
+            hand.then(() -> {
+                client.gameMode.handleContainerInput(menu.containerId, from, 0, ContainerInput.QUICK_MOVE,
+                        client.player);
+                return true;
+            });
         } else {
             placeSome(client, menu, source, left, to0, to1);
         }
-        int after = matching(Inventories.counts(client.player.getInventory()));
-        if (after == got) {
-            // nothing moved: the other side is full
-            if (++stalls >= 2) {
-                problem = mode == Mode.STORE ? "the chest is full" : "your inventory is full";
-                done(client);
-                return;
+        hand.then(() -> {
+            int after = matching(Inventories.counts(client.player.getInventory()));
+            if (after == got) {
+                // nothing moved: the other side is full
+                if (++stalls >= 2) {
+                    problem = mode == Mode.STORE ? "the chest is full" : "your inventory is full";
+                    done(client);
+                }
+            } else {
+                stalls = 0;
             }
-        } else {
-            stalls = 0;
-        }
-        wait = CLICK_EVERY;
+            return false;
+        });
     }
 
-    /** {@code n} of the stack in {@code source} into the range [to0, to1), the rest put back. */
-    private static void placeSome(Minecraft client, ChestMenu menu, int source, int n, int to0, int to1) {
-        click(client, menu, source, 0);
-        int placed = 0;
-        // stacks of the same item first, then empty slots
-        for (int pass = 0; pass < 2 && placed < n; pass++) {
-            for (int i = to0; i < to1 && placed < n && !menu.getCarried().isEmpty(); i++) {
-                ItemStack t = menu.getSlot(i).getItem();
-                boolean usable = pass == 0 ? !t.isEmpty() && ItemStack.isSameItemSameComponents(t, menu.getCarried())
-                        : t.isEmpty();
-                while (usable && placed < n && !menu.getCarried().isEmpty()) {
-                    ItemStack now = menu.getSlot(i).getItem();
-                    if (!now.isEmpty() && now.getCount() >= now.getMaxStackSize()) {
+    /** {@code n} of the stack in {@code source} into the range [to0, to1), the rest put back, a click at a time. */
+    private void placeSome(Minecraft client, ChestMenu menu, int source, int n, int to0, int to1) {
+        hand.then(() -> click(client, menu, source, 0));
+        hand.then(new Clicks.Step() {
+            private int placed;
+            private int pass;
+            private int i = to0;
+
+            // stacks of the same item first, then empty slots; one right click each time it runs
+            @Override
+            public boolean run() {
+                for (; pass < 2 && placed < n && !menu.getCarried().isEmpty(); pass++, i = to0) {
+                    for (; i < to1; i++) {
+                        ItemStack t = menu.getSlot(i).getItem();
+                        boolean usable = pass == 0
+                                ? !t.isEmpty() && ItemStack.isSameItemSameComponents(t, menu.getCarried())
+                                : t.isEmpty() || ItemStack.isSameItemSameComponents(t, menu.getCarried());
+                        if (usable && t.getCount() < t.getMaxStackSize()) {
+                            int to = i;
+                            placed++;
+                            hand.now(() -> click(client, menu, to, 1), this);
+                            return false;
+                        }
+                    }
+                    if (placed >= n || menu.getCarried().isEmpty()) {
                         break;
                     }
-                    click(client, menu, i, 1);
-                    placed++;
                 }
+                if (!menu.getCarried().isEmpty()) {
+                    hand.now(() -> click(client, menu, source, 0));
+                }
+                return false;
             }
-        }
-        if (!menu.getCarried().isEmpty()) {
-            click(client, menu, source, 0);
-        }
+        });
     }
 
-    private static void click(Minecraft client, ChestMenu menu, int slot, int button) {
+    private static boolean click(Minecraft client, ChestMenu menu, int slot, int button) {
         client.gameMode.handleContainerInput(menu.containerId, slot, button, ContainerInput.PICKUP, client.player);
+        return true;
     }
 
     private void done(Minecraft client) {
+        // a glance at the chest before it closes
+        wait = client.player.containerMenu instanceof ChestMenu ? Pace.linger() : 0;
+        state = State.CLOSE;
+    }
+
+    private void close(Minecraft client) {
         if (client.player.containerMenu instanceof ChestMenu) {
             look(client);
         }
@@ -327,6 +355,7 @@ public class ContainerSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
+        hand.clear();
         if (station != null && !station.done()) {
             station.stop(client);
             log.addAll(station.drain());

@@ -73,7 +73,7 @@ public final class Workstation {
         }
     }
 
-    private enum State { FIND, PLACING, WALKING, OPENING, OPEN, CLOSING, PICKING_UP, DONE }
+    private enum State { FIND, PLACING, WALKING, AIMING, OPENING, OPEN, CLOSING, PICKING_UP, DONE }
 
     private static final int MAX_WALKS = 3;
     private static final int MAX_TARGETS = 2;
@@ -81,6 +81,8 @@ public final class Workstation {
     private static final int MAX_PLACES = 3;
     // ticks for the server to answer a click with the screen
     private static final int OPEN_WAIT = 20;
+    // the longest a turn towards it may take before she clicks anyway
+    private static final int MAX_AIM_TICKS = 30;
 
     private final Kind kind;
     private final BlockPos asked;
@@ -101,6 +103,7 @@ public final class Workstation {
     private int clicks;
     private int places;
     private int wait;
+    private int aimTicks;
     private final Set<BlockPos> triedSpots = new HashSet<>();
     private final List<BlockPos> setDown = new ArrayList<>();
     private MoveSkill move;
@@ -185,6 +188,7 @@ public final class Workstation {
             case FIND -> find(client);
             case PLACING -> placing(client);
             case WALKING -> walking(client);
+            case AIMING -> aiming(client);
             case OPENING -> opening(client);
             case CLOSING -> closing(client);
             case PICKING_UP -> pickingUp(client);
@@ -343,9 +347,8 @@ public final class Workstation {
     private void approach(Minecraft client) {
         if (client.player.isWithinBlockInteractionRange(target, 0.0)) {
             clicks = 0;
-            state = State.OPENING;
-            wait = 0;
-            click(client);
+            aimTicks = 0;
+            state = State.AIMING;
             return;
         }
         if (walks >= MAX_WALKS) {
@@ -387,18 +390,33 @@ public final class Workstation {
 
     // --- opening it -------------------------------------------------------------------
 
-    private void click(Minecraft client) {
-        clicks++;
+    /** The face turned towards her, as a player would click it. */
+    private Direction faceTowards(Minecraft client) {
         Vec3 eyes = client.player.getEyePosition();
         Vec3 centre = Vec3.atCenterOf(target);
-        // the face turned towards her, as a player would click it
-        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
-        Vec3 hit = centre.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-        double dx = hit.x - eyes.x;
-        double dy = hit.y - eyes.y;
-        double dz = hit.z - eyes.z;
-        client.player.setYRot((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
-        client.player.setXRot((float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
+        return Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+    }
+
+    private Vec3 hitOn(Direction face) {
+        return Vec3.atCenterOf(target).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+    }
+
+    /** The head turns to it first; a hand does not open a chest it is not looking at. */
+    private void aiming(Minecraft client) {
+        if (Gaze.turnTo(client, hitOn(faceTowards(client))) || ++aimTicks >= MAX_AIM_TICKS) {
+            state = State.OPENING;
+            click(client);
+        }
+    }
+
+    private void click(Minecraft client) {
+        clicks++;
+        Direction face = faceTowards(client);
+        Vec3 hit = hitOn(face);
+        float[] look = Gaze.anglesTo(client.player.getEyePosition(), hit);
+        Gaze.steady(client);
+        client.player.setYRot(look[0]);
+        client.player.setXRot(look[1]);
         // crouched, the click would place what she holds against it instead of opening it
         client.options.keyShift.setDown(false);
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, target,

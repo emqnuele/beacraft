@@ -1,6 +1,9 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Clicks;
 import com.example.beacraft.utils.ItemQuery;
+import com.example.beacraft.utils.Pace;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
@@ -19,6 +22,9 @@ public class EquipSkill implements Skill {
     private String itemQuery;
     private String destination;
     private String result = "SUCCESS";
+    // a swap is done in the open inventory, a click at a time, for whoever is watching
+    private final Clicks hand = new Clicks();
+    private boolean swapping;
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -35,8 +41,17 @@ public class EquipSkill implements Skill {
         if (finished || client.player == null)
             return;
 
+        if (!hand.idle()) {
+            hand.tick();
+            return;
+        }
         if (timer > 0) {
             timer--;
+            return;
+        }
+        if (swapping) {
+            client.player.closeContainer();
+            finished = true;
             return;
         }
 
@@ -105,21 +120,18 @@ public class EquipSkill implements Skill {
                     LOGGER.info("Swapping slot " + foundSlot + " with hotbar " + targetSlot);
 
                     // Swap logic: Pickup A, Pickup B, Pickup A (put B back)
-                    client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
-                    client.gameMode.handleContainerInput(syncId, targetSlot, 0, ContainerInput.PICKUP, client.player);
-
-                    // If we are holding something now (what was in hotbar), put it in foundSlot
-                    if (!handler.getCarried().isEmpty()) {
-                        client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
-                    }
-                    finished = true;
+                    swap(client, handler, foundSlot, targetSlot);
                 }
 
             } else if (destination.equalsIgnoreCase("armor")) {
                 // Shift-click works for armor
                 LOGGER.info("Equipping armor via Quick Move");
-                client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.QUICK_MOVE, client.player);
-                finished = true;
+                int from = foundSlot;
+                openInventory(client);
+                hand.then(() -> {
+                    client.gameMode.handleContainerInput(syncId, from, 0, ContainerInput.QUICK_MOVE, client.player);
+                    return true;
+                });
 
             } else if (destination.equalsIgnoreCase("offhand")) {
                 int targetSlot = 45;
@@ -128,12 +140,7 @@ public class EquipSkill implements Skill {
                     return;
                 }
                 LOGGER.info("Swapping slot " + foundSlot + " with Offhand (45)");
-                client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
-                client.gameMode.handleContainerInput(syncId, targetSlot, 0, ContainerInput.PICKUP, client.player);
-                if (!handler.getCarried().isEmpty()) {
-                    client.gameMode.handleContainerInput(syncId, foundSlot, 0, ContainerInput.PICKUP, client.player);
-                }
-                finished = true;
+                swap(client, handler, foundSlot, targetSlot);
             } else {
                 LOGGER.warn("Unknown destination: " + destination);
                 result = "FAILURE_INVALID_ARGS";
@@ -147,8 +154,42 @@ public class EquipSkill implements Skill {
         }
     }
 
+    /** The inventory screen, open for the swap: the server needs no screen, whoever watches does. */
+    private void openInventory(Minecraft client) {
+        client.setScreenAndShow(new InventoryScreen(client.player));
+        hand.opened();
+        swapping = true;
+        // a glance at where it went before the screen goes
+        timer = Pace.linger();
+    }
+
+    /** Pick up A, drop it on B, and put what was on B back where A was. */
+    private void swap(Minecraft client, InventoryMenu handler, int from, int to) {
+        int syncId = handler.containerId;
+        openInventory(client);
+        hand.then(() -> {
+            client.gameMode.handleContainerInput(syncId, from, 0, ContainerInput.PICKUP, client.player);
+            return true;
+        });
+        hand.then(() -> {
+            client.gameMode.handleContainerInput(syncId, to, 0, ContainerInput.PICKUP, client.player);
+            return true;
+        });
+        hand.then(() -> {
+            if (handler.getCarried().isEmpty()) {
+                return false;
+            }
+            client.gameMode.handleContainerInput(syncId, from, 0, ContainerInput.PICKUP, client.player);
+            return true;
+        });
+    }
+
     @Override
     public void stop(Minecraft client) {
+        hand.clear();
+        if (swapping && client.player != null) {
+            client.player.closeContainer();
+        }
         finished = true;
     }
 

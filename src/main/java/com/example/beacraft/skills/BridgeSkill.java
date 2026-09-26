@@ -1,5 +1,7 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Gaze;
+
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.BlockItem;
@@ -34,6 +36,9 @@ public class BridgeSkill implements Skill {
     // on flat ground there is no edge to find, and she used to walk backwards forever looking
     private static final int FIND_EDGE_TICKS = 60;
     private int edgeTicks = 0;
+    private int alignTicks;
+    // the longest the turn towards the bridging angle may take
+    private static final int MAX_ALIGN_TICKS = 30;
     private String message = "";
 
     @Override
@@ -143,6 +148,10 @@ public class BridgeSkill implements Skill {
                         break;
                 }
 
+                // the head turns there like a hand on a mouse; the last tenths of a degree are exact
+                if (!Gaze.turn(client, targetYaw, 76) && ++alignTicks < MAX_ALIGN_TICKS) {
+                    break;
+                }
                 client.player.setYRot(targetYaw);
                 client.player.setXRot(76); // Adjusted to 76 based on user feedback (higher cursor)
 
@@ -263,6 +272,12 @@ public class BridgeSkill implements Skill {
         client.options.keyRight.setDown(false);
         client.options.keyUp.setDown(false);
         state = State.FINISHED;
+    }
+
+    @Override
+    public boolean holdsHead() {
+        // the placing goes by what the crosshair is on: nothing else may move it
+        return state != State.FINISHED;
     }
 
     @Override

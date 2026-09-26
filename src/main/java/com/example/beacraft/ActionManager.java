@@ -328,6 +328,18 @@ public class ActionManager {
             // Passive Idle Behavior
             handleIdle(client);
         }
+        // a reflex (a fight, a fall) and a skill mid-aim need the head exactly where they put it
+        Skill skill = RUNNER.skill();
+        boolean still = RUNNER.reflex() != null || skill != null && holdsHead(skill);
+        com.example.beacraft.utils.Gaze.applySway(client, BeaCraftConfig.current().aimSway(), !still);
+    }
+
+    private static boolean holdsHead(Skill skill) {
+        try {
+            return skill.holdsHead();
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     private static int idleTimer = 0;

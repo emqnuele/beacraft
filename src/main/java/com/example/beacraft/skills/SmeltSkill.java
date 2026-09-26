@@ -1,9 +1,11 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Clicks;
 import com.example.beacraft.utils.FuelChoice;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.Inventories;
 import com.example.beacraft.utils.ItemQuery;
+import com.example.beacraft.utils.Pace;
 import com.example.beacraft.utils.Workstation;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -19,8 +21,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntConsumer;
 
 /**
  * Smelts what she carries, start to finish.
@@ -52,7 +56,7 @@ public class SmeltSkill implements Skill {
     private static final int PLAYER_FIRST = 3;
     private static final int PLAYER_END = 39;
 
-    private enum State { STATION, LOAD, COOK, UNLOAD, LEAVE, FINISHED }
+    private enum State { STATION, LOAD, LOADED, COOK, UNLOAD, CLOSE, LEAVE, FINISHED }
 
     private State state = State.FINISHED;
     private String result = "SUCCESS";
@@ -74,6 +78,8 @@ public class SmeltSkill implements Skill {
     private String foundItem = "";
     private int sinceProgress;
     private int wait;
+    // every click in the furnace goes through the hand, at its pace
+    private final Clicks hand = new Clicks();
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -190,6 +196,13 @@ public class SmeltSkill implements Skill {
         if (state == State.FINISHED || client.player == null || client.gameMode == null) {
             return;
         }
+        if (!hand.idle()) {
+            hand.tick();
+            if (state == State.COOK) {
+                sinceProgress++;
+            }
+            return;
+        }
         if (wait > 0) {
             wait--;
             if (state == State.COOK) {
@@ -200,8 +213,10 @@ public class SmeltSkill implements Skill {
         switch (state) {
             case STATION -> atStation(client);
             case LOAD -> load(client);
+            case LOADED -> loaded(client);
             case COOK -> cook(client);
             case UNLOAD -> unload(client);
+            case CLOSE -> close(client);
             case LEAVE -> leave(client);
             default -> { }
         }
@@ -220,6 +235,7 @@ public class SmeltSkill implements Skill {
         }
         if (station.ready()) {
             log.addAll(station.drain());
+            hand.opened();
             state = State.LOAD;
         }
     }
@@ -236,7 +252,7 @@ public class SmeltSkill implements Skill {
             // what an earlier smelt left behind blocks this one's output
             found += out.getCount();
             foundItem = Hands.id(out);
-            quickMove(client, menu, OUTPUT);
+            hand.then(() -> quickMove(client, menu, OUTPUT));
             wait = SETTLE_TICKS;
             return;
         }
@@ -256,10 +272,14 @@ public class SmeltSkill implements Skill {
             }
             fuelWanted = 0;
         }
-        putIn = insert(client, menu, input, wanted, INPUT);
+        hand.then(new Insert(client, menu, input, wanted, INPUT, n -> putIn = n));
         if (fuelWanted > 0) {
-            fuelPutIn = insert(client, menu, fuel, fuelWanted, FUEL);
+            hand.then(new Insert(client, menu, fuel, fuelWanted, FUEL, n -> fuelPutIn = n));
         }
+        state = State.LOADED;
+    }
+
+    private void loaded(Minecraft client) {
         if (putIn <= 0) {
             stopWith(client, "FAILURE_NOT_LOADED", input + " would not go into the furnace.");
             return;
@@ -271,30 +291,61 @@ public class SmeltSkill implements Skill {
         state = State.COOK;
     }
 
-    /** Exactly {@code n} of {@code id} from her slots into {@code into}; returns how many went in. */
-    private int insert(Minecraft client, AbstractContainerMenu menu, String id, int n, int into) {
-        int moved = 0;
-        for (int slot = PLAYER_FIRST; slot < PLAYER_END && moved < n; slot++) {
-            ItemStack s = menu.getSlot(slot).getItem();
-            if (s.isEmpty() || !Hands.id(s).equals(id)) {
-                continue;
-            }
-            int take = Math.min(s.getCount(), n - moved);
-            int roomBefore = menu.getSlot(into).getItem().getCount();
-            click(client, menu, slot, 0);
-            if (take == s.getCount()) {
-                click(client, menu, into, 0);
-            } else {
-                for (int i = 0; i < take; i++) {
-                    click(client, menu, into, 1);
-                }
-            }
-            if (!menu.getCarried().isEmpty()) {
-                click(client, menu, slot, 0);
-            }
-            moved += menu.getSlot(into).getItem().getCount() - roomBefore;
+    /**
+     * Exactly {@code n} of {@code id} from her slots into {@code into}, a click
+     * at a time: a stack picked up, dropped whole or one by one with the right
+     * button, the rest put back where it came from.
+     */
+    private final class Insert implements Clicks.Step {
+        private final Minecraft client;
+        private final FurnaceMenu menu;
+        private final String id;
+        private final int n;
+        private final int into;
+        private final IntConsumer done;
+        private int slot = PLAYER_FIRST;
+        private int moved;
+
+        Insert(Minecraft client, FurnaceMenu menu, String id, int n, int into, IntConsumer done) {
+            this.client = client;
+            this.menu = menu;
+            this.id = id;
+            this.n = n;
+            this.into = into;
+            this.done = done;
         }
-        return moved;
+
+        @Override
+        public boolean run() {
+            for (; slot < PLAYER_END && moved < n; slot++) {
+                ItemStack s = menu.getSlot(slot).getItem();
+                if (s.isEmpty() || !Hands.id(s).equals(id)) {
+                    continue;
+                }
+                int from = slot++;
+                int take = Math.min(s.getCount(), n - moved);
+                int roomBefore = menu.getSlot(into).getItem().getCount();
+                List<Clicks.Step> steps = new ArrayList<>();
+                steps.add(() -> click(client, menu, from, 0));
+                if (take == s.getCount()) {
+                    steps.add(() -> click(client, menu, into, 0));
+                } else {
+                    for (int i = 0; i < take; i++) {
+                        steps.add(() -> click(client, menu, into, 1));
+                    }
+                }
+                steps.add(() -> !menu.getCarried().isEmpty() && click(client, menu, from, 0));
+                steps.add(() -> {
+                    moved += menu.getSlot(into).getItem().getCount() - roomBefore;
+                    return false;
+                });
+                steps.add(this);
+                hand.now(steps.toArray(Clicks.Step[]::new));
+                return false;
+            }
+            done.accept(moved);
+            return false;
+        }
     }
 
     // --- waiting for it -------------------------------------------------------------------
@@ -308,7 +359,7 @@ public class SmeltSkill implements Skill {
         if (!out.isEmpty()) {
             product = Hands.id(out);
             int n = out.getCount();
-            quickMove(client, menu, OUTPUT);
+            hand.then(() -> quickMove(client, menu, OUTPUT));
             produced += n;
             sinceProgress = 0;
         }
@@ -342,7 +393,13 @@ public class SmeltSkill implements Skill {
                 takeOut(client, menu, FUEL, unused);
                 fuelPutIn -= unused;
             }
+            // a glance at what came out before the screen goes
+            wait = Pace.linger();
         }
+        state = State.CLOSE;
+    }
+
+    private void close(Minecraft client) {
         client.player.closeContainer();
         station.leave();
         state = State.LEAVE;
@@ -351,21 +408,34 @@ public class SmeltSkill implements Skill {
     /** {@code n} items out of a furnace slot into her inventory, the rest left where it was. */
     private void takeOut(Minecraft client, AbstractContainerMenu menu, int from, int n) {
         if (n >= menu.getSlot(from).getItem().getCount()) {
-            quickMove(client, menu, from);
+            hand.then(() -> quickMove(client, menu, from));
             return;
         }
-        click(client, menu, from, 0);
-        int keep = menu.getCarried().getCount() - n;
-        for (int i = 0; i < keep; i++) {
-            click(client, menu, from, 1);
-        }
-        for (int slot = PLAYER_FIRST; slot < PLAYER_END && !menu.getCarried().isEmpty(); slot++) {
-            ItemStack s = menu.getSlot(slot).getItem();
-            if (s.isEmpty() || ItemStack.isSameItemSameComponents(s, menu.getCarried())
-                    && s.getCount() < s.getMaxStackSize()) {
-                click(client, menu, slot, 0);
+        hand.then(() -> click(client, menu, from, 0));
+        hand.then(() -> {
+            int keep = menu.getCarried().getCount() - n;
+            Clicks.Step[] back = new Clicks.Step[Math.max(0, keep)];
+            Arrays.fill(back, (Clicks.Step) () -> click(client, menu, from, 1));
+            hand.now(back);
+            return false;
+        });
+        hand.then(new Clicks.Step() {
+            private int slot = PLAYER_FIRST;
+
+            @Override
+            public boolean run() {
+                for (; slot < PLAYER_END && !menu.getCarried().isEmpty(); slot++) {
+                    ItemStack s = menu.getSlot(slot).getItem();
+                    if (s.isEmpty() || ItemStack.isSameItemSameComponents(s, menu.getCarried())
+                            && s.getCount() < s.getMaxStackSize()) {
+                        int to = slot++;
+                        hand.now(() -> click(client, menu, to, 0), this);
+                        return false;
+                    }
+                }
+                return false;
             }
-        }
+        });
     }
 
     private void leave(Minecraft client) {
@@ -393,12 +463,14 @@ public class SmeltSkill implements Skill {
 
     // --- clicks -------------------------------------------------------------------------------
 
-    private static void click(Minecraft client, AbstractContainerMenu menu, int slot, int button) {
+    private static boolean click(Minecraft client, AbstractContainerMenu menu, int slot, int button) {
         client.gameMode.handleContainerInput(menu.containerId, slot, button, ContainerInput.PICKUP, client.player);
+        return true;
     }
 
-    private static void quickMove(Minecraft client, AbstractContainerMenu menu, int slot) {
+    private static boolean quickMove(Minecraft client, AbstractContainerMenu menu, int slot) {
         client.gameMode.handleContainerInput(menu.containerId, slot, 0, ContainerInput.QUICK_MOVE, client.player);
+        return true;
     }
 
     private void stopWith(Minecraft client, String code, String why) {
@@ -421,6 +493,7 @@ public class SmeltSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
+        hand.clear();
         if (station != null && !station.done()) {
             station.stop(client);
             log.addAll(station.drain());

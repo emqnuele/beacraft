@@ -1,5 +1,7 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Gaze;
+
 import com.google.gson.JsonObject;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.client.Minecraft;
@@ -48,6 +50,9 @@ public class PillarSkill implements Skill {
     private static final int STALL_TICKS = 60;
     private int stalled = 0;
     private int selectTries = 0;
+    private int lookTicks;
+    // the longest the turn to look down may take
+    private static final int MAX_LOOK_TICKS = 30;
     private String message = "";
 
     @Override
@@ -134,6 +139,10 @@ public class PillarSkill implements Skill {
                     return;
                 }
                 selectTries = 0;
+                // the head turns down like a hand on a mouse, once; after that it stays down
+                if (!Gaze.turn(client, client.player.getYRot(), 90) && ++lookTicks < MAX_LOOK_TICKS) {
+                    return;
+                }
                 client.player.setXRot(90); // Look Down
 
                 BlockPos headPos = client.player.blockPosition().above(2);
@@ -290,6 +299,12 @@ public class PillarSkill implements Skill {
         }
         client.options.keyJump.setDown(false);
         finished();
+    }
+
+    @Override
+    public boolean holdsHead() {
+        // the placing goes by what the crosshair is on: nothing else may move it
+        return state != State.FINISHED;
     }
 
     @Override

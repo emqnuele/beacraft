@@ -1,10 +1,12 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.RecipeCalculator;
+import com.example.beacraft.utils.Clicks;
 import com.example.beacraft.utils.Fmt;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.Inventories;
 import com.example.beacraft.utils.ItemQuery;
+import com.example.beacraft.utils.Pace;
 import com.example.beacraft.utils.Workstation;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -50,7 +52,7 @@ public class CraftingSkill implements Skill {
     private static final int SETTLE_TICKS = 20;
     private static final int MAX_EMPTY_BATCHES = 2;
 
-    private enum State { STATION, OPEN_GRID, FILL, WAIT_FILLED, WAIT_TAKEN, LEAVE, FINISHED }
+    private enum State { STATION, OPEN_GRID, FILL, WAIT_FILLED, WAIT_TAKEN, CLOSE, LEAVE, FINISHED }
 
     private State state = State.FINISHED;
     private String result = "SUCCESS";
@@ -69,8 +71,8 @@ public class CraftingSkill implements Skill {
     private int made;
     private int emptyBatches;
     private int wait;
-    // recipe clicks still to send for this batch: one a tick, the pace of a hand, never a burst of 64
-    private int clicksLeft;
+    // every click in the grid goes through the hand, at its pace
+    private final Clicks hand = new Clicks();
     private String shortBy = "";
 
     @Override
@@ -130,6 +132,10 @@ public class CraftingSkill implements Skill {
         if (state == State.FINISHED || client.player == null || client.gameMode == null) {
             return;
         }
+        if (!hand.idle()) {
+            hand.tick();
+            return;
+        }
         if (wait > 0 && state != State.WAIT_FILLED && state != State.WAIT_TAKEN) {
             wait--;
             return;
@@ -140,6 +146,7 @@ public class CraftingSkill implements Skill {
             case FILL -> fill(client);
             case WAIT_FILLED -> waitFilled(client);
             case WAIT_TAKEN -> waitTaken(client);
+            case CLOSE -> close(client);
             case LEAVE -> leave(client);
             default -> { }
         }
@@ -162,6 +169,7 @@ public class CraftingSkill implements Skill {
         }
         if (station.ready()) {
             log.addAll(station.drain());
+            hand.opened();
             state = State.FILL;
         }
     }
@@ -170,7 +178,7 @@ public class CraftingSkill implements Skill {
         Hands.closeContainer(client);
         // her own inventory is always open to the server; the screen is for whoever watches
         client.setScreenAndShow(new InventoryScreen(client.player));
-        wait = 4;
+        hand.opened();
         state = State.FILL;
     }
 
@@ -186,24 +194,25 @@ public class CraftingSkill implements Skill {
         int left = crafts - done;
         int possible = RecipeCalculator.maxCraftable(requirementsOf(recipe),
                 RecipeCalculator.getAvailableItems(client.player.getInventory()));
-        if (clicksLeft == 0) {
-            int batch = Math.min(Math.min(left, possible), MAX_BATCH);
-            if (batch <= 0) {
-                conclude(client, null, null);
-                return;
-            }
-            if (batch == possible) {
-                // everything she can make: one click with "as many as fit" does it
-                client.gameMode.handlePlaceRecipe(menu.containerId, recipe.id(), true);
-                wait = SETTLE_TICKS;
-                state = State.WAIT_FILLED;
-                return;
-            }
-            clicksLeft = batch;
-        }
-        client.gameMode.handlePlaceRecipe(menu.containerId, recipe.id(), false);
-        if (--clicksLeft > 0) {
+        int batch = Math.min(Math.min(left, possible), MAX_BATCH);
+        if (batch <= 0) {
+            conclude(client, null, null);
             return;
+        }
+        int id = menu.containerId;
+        if (batch == possible) {
+            // everything she can make: one click with "as many as fit" does it
+            hand.then(() -> {
+                client.gameMode.handlePlaceRecipe(id, recipe.id(), true);
+                return true;
+            });
+        } else {
+            for (int i = 0; i < batch; i++) {
+                hand.then(() -> {
+                    client.gameMode.handlePlaceRecipe(id, recipe.id(), false);
+                    return true;
+                });
+            }
         }
         wait = SETTLE_TICKS;
         state = State.WAIT_FILLED;
@@ -224,7 +233,10 @@ public class CraftingSkill implements Skill {
             state = State.FILL;
             return;
         }
-        client.gameMode.handleContainerInput(menu.containerId, 0, 0, ContainerInput.QUICK_MOVE, client.player);
+        hand.then(() -> {
+            client.gameMode.handleContainerInput(menu.containerId, 0, 0, ContainerInput.QUICK_MOVE, client.player);
+            return true;
+        });
         wait = SETTLE_TICKS;
         state = State.WAIT_TAKEN;
     }
@@ -258,6 +270,13 @@ public class CraftingSkill implements Skill {
             result = code;
             message = why;
         }
+        hand.clear();
+        // a glance at what came out before the screen goes
+        wait = client.gui.screen() != null ? Pace.linger() : 0;
+        state = State.CLOSE;
+    }
+
+    private void close(Minecraft client) {
         client.player.closeContainer();
         if (station != null) {
             station.leave();
@@ -429,6 +448,7 @@ public class CraftingSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
+        hand.clear();
         if (station != null && !station.done()) {
             station.stop(client);
             log.addAll(station.drain());

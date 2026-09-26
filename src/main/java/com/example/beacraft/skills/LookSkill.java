@@ -1,5 +1,6 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Gaze;
 import com.example.beacraft.utils.RotationUtils;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -14,8 +15,6 @@ public class LookSkill implements Skill {
     private String result = "SUCCESS";
 
     // Tuning: Speed in degrees per tick
-    private static final float ROTATION_SPEED = 15.0f;
-    private static final float PITCH_SPEED = 10.0f;
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -135,9 +134,9 @@ public class LookSkill implements Skill {
         float currentYaw = client.player.getYRot();
         float currentPitch = client.player.getXRot();
 
-        // Smoothly rotate
-        float newYaw = RotationUtils.smoothAngle(currentYaw, targetYaw, ROTATION_SPEED);
-        float newPitch = RotationUtils.smoothAngle(currentPitch, targetPitch, PITCH_SPEED);
+        // eased, fast through the middle of the turn and slow into its end
+        float newYaw = Gaze.step(currentYaw, targetYaw);
+        float newPitch = Gaze.step(currentPitch, targetPitch);
 
         client.player.setYRot(newYaw);
         client.player.setXRot(newPitch);

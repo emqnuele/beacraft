@@ -55,6 +55,8 @@ public class Placer implements Skill {
             Direction.SOUTH, Direction.WEST, Direction.NORTH, Direction.EAST };
     // ticks for the new rotation and the crouch to reach the server before the click does
     private static final int AIM_TICKS = 2;
+    // the longest a turn towards the face may take before she clicks anyway
+    private static final int MAX_TURN_TICKS = 30;
     // ticks before the first look at the result: the block is predicted at once, answered later
     private static final int VERIFY_TICKS = 6;
     // ticks the server gets to answer the click before the block counts as not placed
@@ -78,7 +80,7 @@ public class Placer implements Skill {
         public boolean stayPut = false;
     }
 
-    private enum State { CHECK, CLEARING, WALKING, SELECT, AIM, PLACE, VERIFY, FINISHED }
+    private enum State { CHECK, CLEARING, WALKING, SELECT, AIM, TURN, PLACE, VERIFY, FINISHED }
 
     /** One way to click: which face of which block, looking where, and what vanilla says it makes. */
     private record Click(BlockPos support, Direction face, Vec3 hit, float yaw, float pitch, BlockState makes,
@@ -94,6 +96,7 @@ public class Placer implements Skill {
     private String message = "";
     private final List<String> log = new ArrayList<>();
     private int timer;
+    private int turnTicks;
 
     private Block block;
     private int slot = -1;
@@ -148,6 +151,7 @@ public class Placer implements Skill {
             case WALKING -> walking(client);
             case SELECT -> select(client);
             case AIM -> aim(client);
+            case TURN -> turn(client);
             case PLACE -> place(client);
             case VERIFY -> verify(client);
             default -> { }
@@ -614,22 +618,35 @@ public class Placer implements Skill {
             state = State.CHECK;
             return;
         }
+        turnTicks = 0;
+        state = State.TURN;
+        turn(client);
+    }
+
+    /** The head turns to the face first, the way a hand moves a mouse; the last tenths of a degree are exact. */
+    private void turn(Minecraft client) {
+        if (!Gaze.turn(client, chosen.yaw(), chosen.pitch()) && ++turnTicks < MAX_TURN_TICKS) {
+            return;
+        }
+        Gaze.steady(client);
         client.player.setYRot(chosen.yaw());
         client.player.setXRot(chosen.pitch());
-        // crouched, a click on a chest or a table places against it instead of opening it
-        client.options.keyShift.setDown(true);
+        // crouched, a click on a chest or a table places against it instead of opening it; against stone it is a bob
+        client.options.keyShift.setDown(Clickable.reacts(client.level.getBlockState(chosen.support()).getBlock()));
         timer = AIM_TICKS;
         state = State.PLACE;
     }
 
     private void place(Minecraft client) {
+        Gaze.steady(client);
         client.player.setYRot(chosen.yaw());
         client.player.setXRot(chosen.pitch());
         clicks++;
         InteractionResult r = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND,
                 new BlockHitResult(chosen.hit(), chosen.face(), chosen.support(), false));
         client.player.swing(InteractionHand.MAIN_HAND);
-        LOGGER.debug("clicked " + chosen.face() + " of " + chosen.support() + " for " + pos + ": " + r);
+        LOGGER.debug("clicked " + chosen.face() + " of " + chosen.support() + " for " + pos
+                + (client.options.keyShift.isDown() ? " crouched" : "") + ": " + r);
         timer = VERIFY_TICKS;
         waited = 0;
         state = State.VERIFY;
@@ -707,7 +724,7 @@ public class Placer implements Skill {
 
     @Override
     public boolean holdsHead() {
-        return state == State.AIM || state == State.PLACE || state == State.VERIFY;
+        return state == State.AIM || state == State.TURN || state == State.PLACE || state == State.VERIFY;
     }
 
     @Override

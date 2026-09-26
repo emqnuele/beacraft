@@ -1,6 +1,7 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.Gaze;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.StandingSpots;
@@ -38,6 +39,8 @@ public class InteractBlockSkill implements Skill {
     private static final int SETTLE_TICKS = 10;
     // past this with the click still unanswered, the change is not known
     private static final int ANSWER_TICKS = 40;
+    // the longest a turn towards it may take before she clicks anyway
+    private static final int MAX_AIM_TICKS = 30;
 
     private enum State { APPROACH, WALKING, CLICK, WAIT, FINISHED }
 
@@ -48,6 +51,7 @@ public class InteractBlockSkill implements Skill {
     private int walks;
     private int timer;
     private int waited;
+    private int aimTicks;
     private final Set<BlockPos> tried = new HashSet<>();
     private String result = "SUCCESS";
     private String message = "";
@@ -120,16 +124,18 @@ public class InteractBlockSkill implements Skill {
     }
 
     private void click(Minecraft client) {
-        before = client.level.getBlockState(target);
         Vec3 eyes = client.player.getEyePosition();
         Vec3 centre = Vec3.atCenterOf(target);
         Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
         Vec3 hit = centre.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-        double dx = hit.x - eyes.x;
-        double dy = hit.y - eyes.y;
-        double dz = hit.z - eyes.z;
-        client.player.setYRot((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
-        client.player.setXRot((float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
+        // the head turns to it first; a hand does not pull a lever it is not looking at
+        if (!Gaze.turnTo(client, hit) && ++aimTicks < MAX_AIM_TICKS) {
+            return;
+        }
+        before = client.level.getBlockState(target);
+        float[] look = Gaze.anglesTo(eyes, hit);
+        client.player.setYRot(look[0]);
+        client.player.setXRot(look[1]);
         // crouched, the click would place what she holds instead of using the block
         client.options.keyShift.setDown(false);
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, target,

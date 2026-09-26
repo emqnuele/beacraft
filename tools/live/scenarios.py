@@ -1219,6 +1219,12 @@ def m_sand(c: Ctx, row: Row) -> None:
     row.ok = succeeded(p) and left == 2 and row.seconds < 10
 
 
+def _left_but_carried(p: Packet | None, carried: dict[str, int]) -> bool:
+    """The answer says a drop was left behind while the server says she carries it."""
+    lines = (p or {}).get("log") or []
+    return any(f"left {item} " in line for line in lines for item, n in carried.items() if n > 0)
+
+
 def _shell(c: Ctx, center: Cell, block: str) -> list[Cell]:
     """A 3x3x3 of `block` with the centre left for the target: every cell of it."""
     x, y, z = center
@@ -1228,7 +1234,7 @@ def _shell(c: Ctx, center: Cell, block: str) -> list[Cell]:
 
 
 @scenario("L-leaves", "mine", "mine_block a log sealed in leaves on every side, 3 blocks away",
-          "SUCCESS only after breaking leaves: no line reaches the log without; the drop stays sealed in")
+          "SUCCESS only after breaking leaves (no line reaches the log without); she digs in for the drop")
 def l_leaves(c: Ctx, row: Row) -> None:
     log = (3, FEET + 1, 0)
     shell = _shell(c, log, "oak_leaves[persistent=true]")
@@ -1237,8 +1243,9 @@ def l_leaves(c: Ctx, row: Row) -> None:
     p, row.seconds = c.run("mine_block", timeout=70.0, x=log[0], y=log[1], z=log[2])
     gone = c.w.is_block(log, "air")
     broken = len(shell) - c.w.placed(shell, "oak_leaves")
-    row.said, row.world = text_of(p), f"log_gone={gone} leaves_broken={broken}/{len(shell)}"
-    row.ok = succeeded(p) and gone and broken >= 1
+    got = c.w.count("oak_log")
+    row.said, row.world = text_of(p), f"log_gone={gone} carried={got} leaves_broken={broken}/{len(shell)}"
+    row.ok = succeeded(p) and gone and got >= 1 and broken >= 1 and not _left_but_carried(p, {"oak_log": got})
 
 
 @scenario("L-tree", "mine", "mine_block the base of a 4-log trunk whose top two logs sit in a leaf canopy",
@@ -1275,8 +1282,10 @@ def l_buried(c: Ctx, row: Row) -> None:
         dug = sum(1 for cell in cover if c.w.is_block(cell, "air"))
         got = c.w.count("raw_iron")
         row.said, row.world = text_of(p), f"ore_gone={gone} raw_iron={got} dug={dug}/{len(cover)}"
-        row.ok = succeeded(p) and gone and dug >= 1
+        row.ok = succeeded(p) and gone and dug >= 1 and got >= 1 and not _left_but_carried(p, {"raw_iron": got})
     finally:
+        # she ends up down the hole: refilling it over her would bury her
+        c.w.cmd(f"tp {c.w.player} 0.5 {FEET} 0.5")
         c.w.restore_ground((1, 0, -2), (5, 0, 2))
 
 

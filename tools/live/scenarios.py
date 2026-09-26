@@ -29,7 +29,7 @@ from pathlib import Path
 
 from mod import Mod, Packet, text_of
 from rcon import Rcon
-from world import FEET, GROUND, World
+from world import FEET, GROUND, Cell, World
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LOG = ROOT / "run-server" / "scenarios.jsonl"
@@ -1217,6 +1217,83 @@ def m_sand(c: Ctx, row: Row) -> None:
     left = sum(c.w.is_block((2, y, 0), "sand") for y in range(FEET, FEET + 3))
     row.said, row.world = text_of(p), f"sand_left={left}/3"
     row.ok = succeeded(p) and left == 2 and row.seconds < 10
+
+
+def _shell(c: Ctx, center: Cell, block: str) -> list[Cell]:
+    """A 3x3x3 of `block` with the centre left for the target: every cell of it."""
+    x, y, z = center
+    c.w.fill((x - 1, y - 1, z - 1), (x + 1, y + 1, z + 1), block)
+    return [(x + dx, y + dy, z + dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
+            if (dx, dy, dz) != (0, 0, 0)]
+
+
+@scenario("L-leaves", "mine", "mine_block a log sealed in leaves on every side, 3 blocks away",
+          "SUCCESS only after breaking leaves: no line reaches the log without; the drop stays sealed in")
+def l_leaves(c: Ctx, row: Row) -> None:
+    log = (3, FEET + 1, 0)
+    shell = _shell(c, log, "oak_leaves[persistent=true]")
+    c.w.set_block(log, "oak_log")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=70.0, x=log[0], y=log[1], z=log[2])
+    gone = c.w.is_block(log, "air")
+    broken = len(shell) - c.w.placed(shell, "oak_leaves")
+    row.said, row.world = text_of(p), f"log_gone={gone} leaves_broken={broken}/{len(shell)}"
+    row.ok = succeeded(p) and gone and broken >= 1
+
+
+@scenario("L-tree", "mine", "mine_block the base of a 4-log trunk whose top two logs sit in a leaf canopy",
+          "SUCCESS: all 4 logs mined and carried, the canopy only opened where it was in the way")
+def l_tree(c: Ctx, row: Row) -> None:
+    trunk = [(4, y, 0) for y in range(FEET, FEET + 4)]
+    c.w.fill((3, FEET + 2, -1), (5, FEET + 4, 1), "oak_leaves[persistent=true]")
+    for cell in trunk:
+        c.w.set_block(cell, "oak_log")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=70.0, x=4, y=FEET, z=0)
+    time.sleep(1.5)
+    left = c.w.placed(trunk, "oak_log")
+    got = c.w.count("oak_log")
+    canopy = [(x, y, z) for x in (3, 4, 5) for y in range(FEET + 2, FEET + 5) for z in (-1, 0, 1)
+              if (x, z) != (4, 0) or y == FEET + 4]
+    broken = len(canopy) - c.w.placed(canopy, "oak_leaves")
+    row.said, row.world = text_of(p), f"logs_left={left} carried={got} leaves_broken={broken}/{len(canopy)}"
+    row.ok = succeeded(p) and left == 0 and got == len(trunk)
+
+
+@scenario("L-buried", "mine", "mine_block iron ore one under the grass 3 blocks away, stone pickaxe carried",
+          "SUCCESS only after digging: grass on top and dirt on every side cover every line to it")
+def l_buried(c: Ctx, row: Row) -> None:
+    ore = (3, GROUND - 1, 0)
+    c.w.set_block(ore, "iron_ore")
+    cover = [(x, y, z) for x in (2, 3, 4) for y in (GROUND - 1, GROUND) for z in (-1, 0, 1) if (x, y, z) != ore]
+    c.w.give("stone_pickaxe")
+    c.fresh()
+    try:
+        p, row.seconds = c.run("mine_block", timeout=70.0, x=ore[0], y=ore[1], z=ore[2])
+        time.sleep(1.0)
+        gone = c.w.is_block(ore, "air")
+        dug = sum(1 for cell in cover if c.w.is_block(cell, "air"))
+        got = c.w.count("raw_iron")
+        row.said, row.world = text_of(p), f"ore_gone={gone} raw_iron={got} dug={dug}/{len(cover)}"
+        row.ok = succeeded(p) and gone and dug >= 1
+    finally:
+        c.w.restore_ground((1, 0, -2), (5, 0, 2))
+
+
+@scenario("L-chest", "mine", "mine_block a log with two stacked chests between her and it",
+          "SUCCESS from another side; both chests still there")
+def l_chest(c: Ctx, row: Row) -> None:
+    log = (3, FEET, 0)
+    chests = [(2, FEET, 0), (2, FEET + 1, 0)]
+    for cell in chests:
+        c.w.set_block(cell, "chest")
+    c.w.set_block(log, "oak_log")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=70.0, x=log[0], y=log[1], z=log[2])
+    gone = c.w.is_block(log, "air")
+    kept = c.w.placed(chests, "chest")
+    row.said, row.world = text_of(p), f"log_gone={gone} chests={kept}/2"
+    row.ok = succeeded(p) and gone and kept == 2
 
 
 # --- finding what does not come --------------------------------------------------------

@@ -6,6 +6,7 @@ import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.RotationUtils;
 import com.example.beacraft.utils.ServerTruth;
+import com.example.beacraft.utils.Sight;
 import com.example.beacraft.utils.StandingSpots;
 import com.example.beacraft.utils.VeinSearch;
 import com.example.beacraft.utils.WorldOracle;
@@ -17,9 +18,12 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -53,6 +57,8 @@ public class MineSkill implements Skill {
     // the longest the head may take to turn to a block before the swings start anyway
     private static final int MAX_AIM_TICKS = 30;
     private static final int MAX_PILLAR = 12;
+    // blocks broken to clear the line to one target: past reach (4.5) there is nothing left to clear
+    private static final int MAX_CLEARED = 8;
 
     private enum State { PREPARE, NAVIGATING, PILLARING, BREAKING, CONFIRMING, DESCENDING, PICKUP, FINISHED }
 
@@ -81,6 +87,13 @@ public class MineSkill implements Skill {
     private net.minecraft.world.level.block.Block breaking;
     private net.minecraft.world.level.block.Block onTop;
     private boolean toolChecked;
+    // where she swings and which face, chosen by what she can see
+    private Vec3 aim;
+    private Direction face;
+    // the target is only in the way of this one, which comes back once it is gone
+    private BlockPos waiting;
+    private boolean clearing;
+    private int cleared;
 
     private MoveSkill move;
     private PillarSkill pillar;
@@ -160,6 +173,7 @@ public class MineSkill implements Skill {
             navFailures = 0;
             breakTicks = 0;
             rollbacks = 0;
+            cleared = 0;
             triedSpots.clear();
             if (target == null) {
                 afterLastBlock(client);
@@ -168,7 +182,12 @@ public class MineSkill implements Skill {
         }
         BlockState here = client.level.getBlockState(target);
         if (here.isAir() || here.getCollisionShape(client.level, target).isEmpty() && !here.getFluidState().isEmpty()) {
-            target = null; // gone already: somebody else, it fell, or water took its place
+            // gone already: somebody else, it fell, or water took its place
+            if (clearing) {
+                resume();
+            } else {
+                target = null;
+            }
             return;
         }
 
@@ -184,32 +203,50 @@ public class MineSkill implements Skill {
         }
         if (here.getDestroyProgress(client.player, client.level, target) <= 0.0f) {
             otherMisses.add(Hands.id(here) + " at " + Fmt.pos(target) + " cannot be broken");
-            target = null;
-            return;
-        }
-
-        if (inReach(client, target)) {
-            Hands.hold(client, Hands.bestToolSlot(client.player.getInventory(), here));
-            breakTicks = 0;
-            swinging = false;
-            breaking = here.getBlock();
-            onTop = client.level.getBlockState(target.above()).getBlock();
-            state = State.BREAKING;
+            drop();
             return;
         }
 
         WorldOracle world = new MinecraftWorldOracle(client);
-        for (BlockPos spot : StandingSpots.around(target, world, StandingSpots.REACH, client.player.blockPosition())) {
-            if (!triedSpots.contains(spot)) {
-                walkTo(client, spot);
+        boolean hidden = false;
+        if (inReach(client, target)) {
+            Sight.View view = sight(client, client.player.getEyePosition(), target);
+            BlockPos inTheWay = view.blockedBy();
+            // clearing a path or a build cell never takes more apart than the one cell asked for
+            if (inTheWay == null || !pickup || clearing) {
+                startBreaking(client, here, view);
                 return;
             }
+            if (canClear(world, inTheWay, client.player.blockPosition())) {
+                clearFirst(inTheWay);
+                return;
+            }
+            triedSpots.add(client.player.blockPosition()); // what is in the way stays: another side
+            hidden = true;
+        }
+        if (clearing) {
+            resume(); // pushed out of reach of what was in the way: start over from the block behind it
+            return;
+        }
+
+        for (BlockPos spot : StandingSpots.around(target, world, StandingSpots.REACH, client.player.blockPosition())) {
+            if (triedSpots.contains(spot)) {
+                continue;
+            }
+            if (pickup && !canMineFrom(client, world, spot)) {
+                hidden = true;
+                continue;
+            }
+            walkTo(client, spot);
+            return;
         }
         if (pillared == 0 && tryPillar(client, world)) {
             return;
         }
         outOfReach.add(target);
-        log.add(Hands.id(here) + " at " + Fmt.pos(target) + " is out of reach from anywhere she can stand");
+        log.add(Hands.id(here) + " at " + Fmt.pos(target) + (hidden
+                ? " is behind something she must not break from everywhere she can stand"
+                : " is out of reach from anywhere she can stand"));
         target = null;
     }
 
@@ -319,7 +356,7 @@ public class MineSkill implements Skill {
             client.gameMode.stopDestroyBlock();
             otherMisses.add(Hands.id(now) + " at " + Fmt.pos(target) + " did not break in "
                     + (MAX_BREAK_TICKS / 20) + " s");
-            target = null;
+            drop();
             state = State.PREPARE;
             return;
         }
@@ -330,9 +367,6 @@ public class MineSkill implements Skill {
         }
 
         Vec3 eyes = client.player.getEyePosition();
-        Vec3 center = Vec3.atCenterOf(target);
-        Direction face = faceTowards(center, eyes);
-        Vec3 aim = center.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
         double dx = aim.x - eyes.x;
         double dy = aim.y - eyes.y;
         double dz = aim.z - eyes.z;
@@ -364,8 +398,8 @@ public class MineSkill implements Skill {
             if (++answerTicks < ANSWER_TICKS) {
                 return;
             }
-            otherMisses.add("the server never answered for " + kind + " at " + Fmt.pos(target) + " (lag?)");
-            target = null;
+            otherMisses.add("the server never answered for " + breakingId() + " at " + Fmt.pos(target) + " (lag?)");
+            drop();
             state = State.PREPARE;
             return;
         }
@@ -373,9 +407,9 @@ public class MineSkill implements Skill {
         if (now.getBlock() == breaking && !refill(client)) {
             if (++rollbacks >= MAX_ROLLBACKS) {
                 protectedBlocks++;
-                otherMisses.add("the server put " + kind + " at " + Fmt.pos(target) + " back " + rollbacks
+                otherMisses.add("the server put " + breakingId() + " at " + Fmt.pos(target) + " back " + rollbacks
                         + " times: it is protected here");
-                target = null;
+                drop();
                 state = State.PREPARE;
                 return;
             }
@@ -383,6 +417,12 @@ public class MineSkill implements Skill {
             breakTicks = 0;
             swinging = false;
             state = State.BREAKING;
+            return;
+        }
+        if (clearing) {
+            log.add("broke " + breakingId() + " in the way at " + Fmt.pos(target));
+            resume();
+            state = State.PREPARE;
             return;
         }
         blocksMined++;
@@ -479,21 +519,72 @@ public class MineSkill implements Skill {
         return client.player.isWithinBlockInteractionRange(pos, 0.0);
     }
 
-    /** The face of the block that points at her eyes: the one a player would hit. */
-    static Direction faceTowards(Vec3 center, Vec3 eyes) {
-        double vx = eyes.x - center.x;
-        double vy = eyes.y - center.y;
-        double vz = eyes.z - center.z;
-        double ax = Math.abs(vx);
-        double ay = Math.abs(vy);
-        double az = Math.abs(vz);
-        if (ax > ay && ax > az) {
-            return vx > 0 ? Direction.EAST : Direction.WEST;
+    private void startBreaking(Minecraft client, BlockState here, Sight.View view) {
+        Hands.hold(client, Hands.bestToolSlot(client.player.getInventory(), here));
+        breakTicks = 0;
+        swinging = false;
+        breaking = here.getBlock();
+        onTop = client.level.getBlockState(target.above()).getBlock();
+        aim = view.aim();
+        face = view.face();
+        state = State.BREAKING;
+    }
+
+    /** What her crosshair meets on the way to {@code pos} from {@code eyes}, as vanilla picks a block. */
+    private static Sight.View sight(Minecraft client, Vec3 eyes, BlockPos pos) {
+        VoxelShape shape = client.level.getBlockState(pos).getShape(client.level, pos);
+        AABB box = shape.isEmpty() ? new AABB(pos) : shape.bounds().move(pos);
+        return Sight.look(eyes, pos, box, (from, to) -> client.level.clip(
+                new ClipContext(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player)));
+    }
+
+    /** Could she break what is in the way, standing in {@code feet}: not protected, not unbreakable, not her floor. */
+    private boolean canClear(WorldOracle world, BlockPos inTheWay, BlockPos feet) {
+        return cleared < MAX_CLEARED && !inTheWay.equals(feet.below()) && Double.isFinite(world.breakCost(inTheWay));
+    }
+
+    /** From {@code feet}, is the target in sight, or only behind something she may break? */
+    private boolean canMineFrom(Minecraft client, WorldOracle world, BlockPos feet) {
+        Vec3 eyes = new Vec3(feet.getX() + 0.5, feet.getY() + StandingSpots.EYE, feet.getZ() + 0.5);
+        BlockPos inTheWay = sight(client, eyes, target).blockedBy();
+        return inTheWay == null || canClear(world, inTheWay, feet);
+    }
+
+    /** Break what is in the way first, then come back to the target. */
+    private void clearFirst(BlockPos inTheWay) {
+        cleared++;
+        rollbacks = 0;
+        if (queue.remove(inTheWay)) {
+            // more of the same tree or vein: mined and counted like the rest of it
+            queue.addFirst(target);
+            target = inTheWay;
+            return;
         }
-        if (ay > ax && ay > az) {
-            return vy > 0 ? Direction.UP : Direction.DOWN;
+        waiting = target;
+        target = inTheWay;
+        clearing = true;
+    }
+
+    // the way is clear, or no longer hers to clear: back to the block behind it
+    private void resume() {
+        target = waiting;
+        waiting = null;
+        clearing = false;
+        rollbacks = 0;
+    }
+
+    // gives up on this block, and on the one behind it when it was only in the way
+    private void drop() {
+        if (clearing) {
+            otherMisses.add(kind + " at " + Fmt.pos(waiting) + " stayed behind it");
         }
-        return vz > 0 ? Direction.SOUTH : Direction.NORTH;
+        target = null;
+        waiting = null;
+        clearing = false;
+    }
+
+    private String breakingId() {
+        return breaking == null ? kind : Hands.id(breaking.defaultBlockState());
     }
 
     private static String positions(List<BlockPos> list) {

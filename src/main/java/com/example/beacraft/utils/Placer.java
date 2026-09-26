@@ -55,8 +55,12 @@ public class Placer implements Skill {
             Direction.SOUTH, Direction.WEST, Direction.NORTH, Direction.EAST };
     // ticks for the new rotation and the crouch to reach the server before the click does
     private static final int AIM_TICKS = 2;
-    // ticks for the server to take back a block it refused
+    // ticks before the first look at the result: the block is predicted at once, answered later
     private static final int VERIFY_TICKS = 6;
+    // ticks the server gets to answer the click before the block counts as not placed
+    private static final int ANSWER_TICKS = 40;
+    // tries at getting the block into the hand before giving up on it
+    private static final int MAX_SELECTS = 3;
     private static final int MAX_WALKS = 3;
     private static final int MAX_CLICKS = 2;
 
@@ -70,6 +74,8 @@ public class Placer implements Skill {
         public Predicate<BlockPos> avoid = p -> false;
         /** Cells that must stay free besides the target (a door's top, a bed's head). */
         public List<BlockPos> alsoFree = List.of();
+        /** Never walk: she is on top of a pillar, and a step is a fall. */
+        public boolean stayPut = false;
     }
 
     private enum State { CHECK, CLEARING, WALKING, SELECT, AIM, PLACE, VERIFY, FINISHED }
@@ -95,6 +101,8 @@ public class Placer implements Skill {
     private final Set<Direction> refusedFaces = new HashSet<>();
     private int walks;
     private int clicks;
+    private int selects;
+    private int waited;
     private boolean cleared;
     private boolean exact = true;
     private MoveSkill move;
@@ -189,12 +197,22 @@ public class Placer implements Skill {
             return;
         }
         if (bodyInTheWay(client)) {
+            if (options.stayPut) {
+                fail("FAILURE_BODY_IN_THE_WAY", "she is standing where " + spec.name() + " would go at " + Fmt.pos(pos) + ".");
+                return;
+            }
             stepAside(client);
             return;
         }
 
         List<Click> anywhere = clicks(client);
         if (anywhere.isEmpty()) {
+            if (!refusedFaces.isEmpty()) {
+                // it went in from here and the server took it back: support was never the problem
+                fail("FAILURE_NOT_PLACED", "the server refused " + spec.name() + " at " + Fmt.pos(pos)
+                        + " from every side she could click (protected ground, or someone's claim).");
+                return;
+            }
             fail("FAILURE_NO_SUPPORT", nothingToPlaceOn(client));
             return;
         }
@@ -205,6 +223,10 @@ public class Placer implements Skill {
             }
         }
         if (fromHere.isEmpty()) {
+            if (options.stayPut) {
+                fail("FAILURE_OUT_OF_REACH", Fmt.pos(pos) + " is out of reach from where she stands.");
+                return;
+            }
             walkIntoReach(client, anywhere);
             return;
         }
@@ -564,6 +586,11 @@ public class Placer implements Skill {
             fail("FAILURE_NO_ITEM", "you have no " + spec.name() + ".");
             return;
         }
+        if (++selects > MAX_SELECTS) {
+            // the swap into the hand never lands (a full hotbar the server disagrees with, a lagging inventory)
+            fail("FAILURE_NO_ITEM", "could not get " + spec.name() + " into her hand after " + MAX_SELECTS + " tries.");
+            return;
+        }
         if (Hands.hold(client, slot)) {
             timer = 2;
         }
@@ -604,11 +631,21 @@ public class Placer implements Skill {
         client.player.swing(InteractionHand.MAIN_HAND);
         LOGGER.debug("clicked " + chosen.face() + " of " + chosen.support() + " for " + pos + ": " + r);
         timer = VERIFY_TICKS;
+        waited = 0;
         state = State.VERIFY;
     }
 
     private void verify(Minecraft client) {
         client.options.keyShift.setDown(false);
+        // the client shows the block the moment it is clicked; only the server's answer says it stayed
+        if (!ServerTruth.settled(client.level, pos)) {
+            if (++waited < ANSWER_TICKS) {
+                return;
+            }
+            fail("FAILURE_NOT_PLACED", "the server has not answered for " + spec.name() + " at " + Fmt.pos(pos)
+                    + " after " + (ANSWER_TICKS / 20) + " s: the connection is lagging; look before building on it.");
+            return;
+        }
         BlockState now = client.level.getBlockState(pos);
         if (isWanted(now)) {
             exact = matches(now, spec.props());
@@ -666,6 +703,11 @@ public class Placer implements Skill {
             state = State.FINISHED;
         }
         release(client);
+    }
+
+    @Override
+    public boolean holdsHead() {
+        return state == State.AIM || state == State.PLACE || state == State.VERIFY;
     }
 
     @Override

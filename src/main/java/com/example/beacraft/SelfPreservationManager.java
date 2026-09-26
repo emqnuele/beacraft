@@ -2,6 +2,7 @@ package com.example.beacraft;
 
 import com.example.beacraft.skills.AttackSkill;
 import com.example.beacraft.utils.Reflexes;
+import com.example.beacraft.utils.Threats;
 import com.example.beacraft.skills.Skill;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -22,12 +23,21 @@ public class SelfPreservationManager {
     // Queue to hold attackers in order of appearance
     private static final Queue<Integer> threatQueue = new LinkedList<>();
 
+    // who she fights back against, and who she has let go for now
+    private static final Threats threats = new Threats();
+    // the fight she started, to see how it ended
+    private static AttackSkill fight;
+    private static int fightTarget = -1;
+
     // State for change detection
     private static int lastHurtTime = 0;
     private static float lastHealth = 20.0f;
 
     public static void reset(Minecraft client) {
         threatQueue.clear();
+        threats.clear();
+        fight = null;
+        fightTarget = -1;
         if (client != null && client.player != null) {
             lastHurtTime = client.player.hurtTime;
             lastHealth = client.player.getHealth();
@@ -41,6 +51,8 @@ public class SelfPreservationManager {
         if (client.player == null || client.level == null) {
             return;
         }
+
+        noticeFightEnded(client);
 
         // 1. Damage Detection & Threat Queuing
         detectDamageAndIdentifyThreat(client);
@@ -79,14 +91,23 @@ public class SelfPreservationManager {
             // a decision about her, and she should always get to react to that.
             broadcastCombat(client, attacker, damageTaken, currentHealth);
 
-            if (attacker != null && damageTaken > 0
-                    && Reflexes.shouldFlee(currentHealth, hasWeapon(client))) {
-                flee(client, attacker);
-            } else if (attacker != null) {
-                handleValidThreat(client, attacker, damageTaken);
-            } else {
+            if (attacker == null) {
                 LOGGER.warn("Damage taken, but could not identify attacker. Scanning for nearby candidates...");
+                return;
             }
+            long now = System.currentTimeMillis();
+            threats.hit(attacker.getId(), now);
+            if (damageTaken > 0 && Reflexes.shouldFlee(currentHealth, hasWeapon(client))) {
+                flee(client, attacker);
+                return;
+            }
+            boolean isPlayer = attacker instanceof Player;
+            if (!threats.shouldEngage(attacker.getId(), isPlayer, now)) {
+                LOGGER.info("Not fighting back against " + attacker.getName().getString() + ": "
+                        + threats.whyNot(attacker.getId(), isPlayer, now));
+                return;
+            }
+            handleValidThreat(client, attacker, damageTaken);
         }
     }
 
@@ -148,6 +169,18 @@ public class SelfPreservationManager {
     }
 
     private static Entity getBestGuessAttacker(Minecraft client) {
+        // 0. What the server said hit her: the damage event names the entity behind it, however far.
+        // A fall, lava or drowning names nobody, and then nobody nearby is blamed for it either
+        net.minecraft.world.damagesource.DamageSource source = client.player.getLastDamageSource();
+        if (source != null) {
+            Entity cause = source.getEntity();
+            if (cause != null && isValidThreat(cause, client.player)) {
+                LOGGER.info("Damage source names the attacker: " + cause.getName().getString());
+                return cause;
+            }
+            return null; // named, and not something to fight: never blame whoever stands nearest instead
+        }
+
         // 1. Direct Engine Attribution
         Entity attacker = client.player.getLastHurtByMob();
         if (attacker != null) {
@@ -255,6 +288,17 @@ public class SelfPreservationManager {
         if (currentSkill instanceof AttackSkill || currentSkill instanceof com.example.beacraft.skills.MoveAwaySkill) {
             return; // Let it finish
         }
+        // the queue lines up the next attacker once a fight is over; it never takes the body from a
+        // request (a new blow does that), or every request was cut short while a mob stood out of reach
+        if (ActionManager.isOnRequest() || ActionManager.isHeldCritically()) {
+            return;
+        }
+        if (!threats.shouldEngage(targetId, target instanceof Player, System.currentTimeMillis())) {
+            threatQueue.poll();
+            LOGGER.info("SelfPreservation: Threat " + targetId + " dropped from the queue ("
+                    + threats.whyNot(targetId, target instanceof Player, System.currentTimeMillis()) + ").");
+            return;
+        }
 
         // If we are NOT attacking -> START ATTACKING HEAD OF QUEUE
         LOGGER.info("Queue Processing: Engaging next target " + targetId);
@@ -270,8 +314,38 @@ public class SelfPreservationManager {
 
         // the request it cuts short is told so, and the fight is an event: it
         // used to answer for the walk it replaced, as a success, fifteen blocks short
-        ActionManager.startReflex("defend", new AttackSkill(), params, "self_defence: " + who,
+        AttackSkill attack = new AttackSkill();
+        if (ActionManager.startReflex("defend", attack, params, "self_defence: " + who,
                 "defending against " + who + (associatedDamage > 0
-                        ? " after taking " + com.example.beacraft.utils.Fmt.num(associatedDamage) + " damage" : ""));
+                        ? " after taking " + com.example.beacraft.utils.Fmt.num(associatedDamage) + " damage" : ""))) {
+            fight = attack;
+            fightTarget = target.getId();
+        }
+    }
+
+    /**
+     * A fight that is over without the attacker dead, and not because she was
+     * asked to do something else, went nowhere: that attacker is left alone for
+     * a while instead of being fought again on the next tick.
+     */
+    private static void noticeFightEnded(Minecraft client) {
+        if (fight == null || ActionManager.getCurrentSkill() == fight) {
+            return;
+        }
+        Entity target = client.level.getEntity(fightTarget);
+        boolean ended = target == null || !target.isAlive();
+        // stopped from outside (a request, a stop, the watchdog): the next blow starts it again, nothing
+        // else does. Read off the fight itself: a request that arrives in the same tick is not a reason
+        boolean replaced = !fight.isFinished();
+        if (ended || !replaced) {
+            threats.fightEnded(fightTarget, ended, System.currentTimeMillis());
+            threatQueue.remove(fightTarget);
+        }
+        if (!ended && !replaced) {
+            LOGGER.info("SelfPreservation: the fight with " + target.getName().getString() + " ended with it alive ("
+                    + fight.getResult() + "); leaving it alone for " + (Threats.COOLDOWN_MS / 1000) + " s");
+        }
+        fight = null;
+        fightTarget = -1;
     }
 }

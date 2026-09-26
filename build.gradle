@@ -62,6 +62,11 @@ tasks.withType(JavaCompile).configureEach {
 // the pathfinding core is deliberately free of the client, so it runs here
 tasks.named('test', Test) {
 	useJUnitPlatform()
+	// minecraft's log4j config writes logs/ into the working directory: keep it out of the checkout
+	def testRun = layout.buildDirectory.dir("test-run").get().asFile
+	doFirst { testRun.mkdirs() }
+	workingDir = testRun
+	systemProperty "beacraft.root", projectDir.absolutePath
 	testLogging {
 		events "passed", "skipped", "failed"
 		exceptionFormat "full"

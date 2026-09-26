@@ -73,6 +73,22 @@ happened: which blocks are where, what the player carries, what lies on the
 ground. A row passes when the action did what it is for and the mod said so
 truthfully. Every packet is recorded to `run-server/scenarios.jsonl`.
 
+The world spawn sits at `(0, -57, 200)` with 4 blocks of spawn protection and an
+op who never joins (vanilla protects the spawn only when someone is op): the
+`protect` scenarios move the spawn onto their own cells so that the server
+refuses Bea, as it would refuse any player on a claimed or protected spot.
+Vanilla only checks the protection when a dig starts, and finishes a dig of the
+cell dug last without looking, so those scenarios dig cells no other scenario
+digs.
+
+With ping, a client that reads its own guess of a block instead of the server's
+answer looks right on localhost and wrong on a real server. `make live-proxy`
+(`ARGS="--delay 200"`, milliseconds each way) runs a TCP proxy on 25566, and
+`make live-client ARGS="--server 127.0.0.1:25566"` joins through it.
+
+A scenario that cannot be tried on this machine (E-focus while the game window
+has the focus) is reported as `SKIP` and counted apart.
+
 `make live-brain BEA=../projectBEA` runs the scenarios that need projectBEA's
 own client and tools, from that checkout, so they show exactly what the body
 model reads: answers under reflexes, a template house through
@@ -100,6 +116,15 @@ off unless `baritoneDebugRender` is set.
 Baritone is LGPL-3.0 and BeaCraft is MIT. Since Baritone is never shipped here —
 the player installs it, and `libs/baritone-api-*.jar` is compile-only — the two
 stay comfortably apart. Rebuild that jar with `make baritone-api`.
+
+## Install
+
+Use the official [Fabric installer](https://fabricmc.net/use/installer/) (or a
+launcher that installs Fabric the same way). The mod widens a few Minecraft
+members with an access widener written against the game's official names, which
+is the namespace Fabric Loader runs 26.x in when the profile adds no
+intermediary mappings, as the official profile does not. A launcher that adds
+intermediary mappings of its own is not supported.
 
 ## Runtime behavior
 

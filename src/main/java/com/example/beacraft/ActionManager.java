@@ -7,9 +7,7 @@ import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -41,9 +39,6 @@ public class ActionManager {
     private static final Set<String> CONCURRENT_ACTIONS = Collections.unmodifiableSet(new LinkedHashSet<>(List.of(
             "chat", "check_death_log", "request_screenshot", "look_at", "scan")));
 
-    // a glance while the body is busy: long enough to be seen, short enough not to steer the walk
-    private static final int SIDE_BUDGET_TICKS = 20;
-
     public static Set<String> knownActions() {
         return KNOWN_ACTIONS;
     }
@@ -52,61 +47,43 @@ public class ActionManager {
         return CONCURRENT_ACTIONS;
     }
 
-    private static Skill currentSkill = null;
-    private static String currentActionName = "idle";
-    // the agent's request id, echoed on every answer; null while a reflex has the body
-    private static String currentRequestId = null;
-    // which reflex owns the body, when no request does
-    private static String currentReflex = null;
-    // what a compound skill is doing right now (find_block walking, then mining);
-    // the stuck watchdog reads this, the answer keeps the action's own name
-    private static String currentPhase = null;
-    // ticks the current skill has run, for the watchdog
-    private static int ticksRunning = 0;
-
-    private static final class SideTask {
-        final String action;
-        final String id;
-        final Skill skill;
-        int ticks = 0;
-
-        SideTask(String action, String id, Skill skill) {
-            this.action = action;
-            this.id = id;
-            this.skill = skill;
-        }
-    }
-
-    private static final List<SideTask> sideTasks = new ArrayList<>();
+    // who has the body, and the answers that follow; the rules live there, the wiring here
+    private static final ActionRunner RUNNER = new ActionRunner(ActionManager::broadcast, Minecraft::getInstance,
+            DeathManager::whyNoRequests);
 
     public static Skill getCurrentSkill() {
-        return currentSkill;
+        return RUNNER.skill();
     }
 
     public static String getCurrentActionName() {
-        return currentActionName != null ? currentActionName : "idle";
+        return RUNNER.action();
     }
 
     /** What the body is doing this moment: the running phase of a compound skill, else the action. */
     public static String getCurrentPhase() {
-        return currentPhase != null ? currentPhase : getCurrentActionName();
+        return RUNNER.phase();
     }
 
     public static void updatePhase(String phase) {
-        currentPhase = phase;
+        RUNNER.updatePhase(phase);
     }
 
     public static String getCurrentRequestId() {
-        return currentRequestId;
+        return RUNNER.requestId();
     }
 
     public static boolean isBusy() {
-        return currentSkill != null;
+        return RUNNER.busy();
     }
 
     /** Is the body doing something the agent asked for (not a reflex, not idle)? */
     public static boolean isOnRequest() {
-        return currentSkill != null && currentRequestId != null;
+        return RUNNER.onRequest();
+    }
+
+    /** A reflex holds the body that nothing but death may take from it (landing a fall). */
+    public static boolean isHeldCritically() {
+        return RUNNER.holdsCritically();
     }
 
     /**
@@ -117,24 +94,21 @@ public class ActionManager {
      *
      * @param why the reason the interrupted request is given
      * @param what the sentence the agent reads about the reflex
+     * @return false when a critical reflex already has the body
      */
-    public static void startReflex(String reflex, Skill skill, JsonObject params, String why, String what) {
-        String interruptedId = currentRequestId;
-        interruptAll(why);
-        LOGGER.info("Reflex " + reflex + ": " + what);
-        currentSkill = skill;
-        currentActionName = "reflex_" + reflex;
-        currentRequestId = null;
-        currentReflex = reflex;
-        currentPhase = null;
-        ticksRunning = 0;
-        broadcast(Protocol.reflex(reflex, "started", what, interruptedId));
-        skill.start(params, Minecraft.getInstance());
+    public static boolean startReflex(String reflex, Skill skill, JsonObject params, String why, String what) {
+        return RUNNER.startReflex(reflex, skill, params, why, what, false);
+    }
+
+    /** A reflex that must not be cut short by a request: a request meanwhile is told the body is busy. */
+    public static boolean startCriticalReflex(String reflex, Skill skill, JsonObject params, String why,
+            String what) {
+        return RUNNER.startReflex(reflex, skill, params, why, what, true);
     }
 
     /** A reflex that acts in one go (no skill of its own): one event, already over. */
     public static void reportReflex(String reflex, String what, String interruptedId) {
-        broadcast(Protocol.reflex(reflex, "finished", what, interruptedId));
+        RUNNER.reportReflex(reflex, what, interruptedId);
     }
 
     public static void handleCommand(String message) {
@@ -171,7 +145,7 @@ public class ActionManager {
             }
 
             if (action.equals("stop_moving")) {
-                String stopped = interruptAll("stopped by request");
+                String stopped = RUNNER.stopByRequest();
                 answer(action, requestId, "SUCCESS", stopped == null ? "nothing was running" : "stopped " + stopped);
                 return;
             }
@@ -184,14 +158,7 @@ public class ActionManager {
                 return;
             }
 
-            interrupt("replaced by " + action);
-            currentSkill = newSkill;
-            currentActionName = action;
-            currentRequestId = requestId;
-            currentReflex = null;
-            currentPhase = null;
-            ticksRunning = 0;
-            currentSkill.start(params, Minecraft.getInstance());
+            RUNNER.request(action, requestId, newSkill, params);
 
         } catch (Exception e) {
             LOGGER.error("Failed to run command: " + message, e);
@@ -300,19 +267,7 @@ public class ActionManager {
     }
 
     private static void side(String action, String requestId, Skill skill, JsonObject params) {
-        skill.start(params, Minecraft.getInstance());
-        if (skill.isFinished()) {
-            finishSide(new SideTask(action, requestId, skill));
-            return;
-        }
-        sideTasks.add(new SideTask(action, requestId, skill));
-    }
-
-    private static void finishSide(SideTask task) {
-        Skill s = task.skill;
-        s.stop(Minecraft.getInstance());
-        broadcast(Protocol.finished(task.action, task.id, s.getResult(), s.message(), s.log(),
-                s.getFeedback(), null));
+        RUNNER.side(action, requestId, skill, params);
     }
 
     private static SimpleWebSocketServer server;
@@ -336,7 +291,7 @@ public class ActionManager {
     }
 
     private static void answer(String action, String requestId, String result, String message, JsonObject details) {
-        broadcast(Protocol.finished(action, requestId, result, message, List.of(), details, null));
+        RUNNER.answer(action, requestId, result, message, details);
     }
 
     /**
@@ -345,47 +300,17 @@ public class ActionManager {
      * @return the request id that was interrupted, or null when none was
      */
     public static String interrupt(String reason) {
-        if (currentSkill == null) {
-            return null;
-        }
-        Skill skill = currentSkill;
-        String action = currentActionName;
-        String requestId = currentRequestId;
-        String reflex = currentReflex;
-        currentSkill = null;
-        currentActionName = "idle";
-        currentRequestId = null;
-        currentReflex = null;
-        currentPhase = null;
-
-        skill.stop(Minecraft.getInstance());
-        if (requestId != null) {
-            // an agent request is always told it ended, and why: silence here is a
-            // caller that waits out its whole timeout, or gets someone else's answer
-            broadcast(Protocol.finished(action, requestId, "INTERRUPTED",
-                    "interrupted (" + reason + ")", skill.log(), skill.getFeedback(), reason));
-        } else if (reflex != null) {
-            broadcast(Protocol.reflex(reflex, "finished", reflex + " cut short: " + reason, null));
-        }
-        return requestId;
+        return RUNNER.interrupt(reason);
     }
 
     /**
      * {@link #interrupt} plus every glance and word still in flight: for the
-     * moments that need the whole body (death, a clutch, a fight, a stop).
+     * moments that need the whole body (death, a stop, a lost connection).
      *
      * @return the name of the main action that was stopped, or null
      */
     public static String interruptAll(String reason) {
-        String stopped = currentSkill != null ? currentActionName : null;
-        interrupt(reason);
-        for (SideTask task : new ArrayList<>(sideTasks)) {
-            task.skill.stop(Minecraft.getInstance());
-            broadcast(Protocol.finished(task.action, task.id, "INTERRUPTED",
-                    "interrupted (" + reason + ")", task.skill.log(), task.skill.getFeedback(), reason));
-        }
-        sideTasks.clear();
-        return stopped;
+        return RUNNER.interruptAll(reason);
     }
 
     // Called every client tick (Main Thread)
@@ -393,93 +318,15 @@ public class ActionManager {
         if (client.player == null)
             return;
 
-        if (currentSkill != null) {
+        if (RUNNER.busy()) {
             idleTimer = 0; // Reset timer on activity
             centerYaw = client.player.getYRot(); // Reset idle center
-
-            Skill skill = currentSkill;
-            skill.tick(client);
-            if (skill == currentSkill && !skill.isFinished() && overBudget()) {
-                expire(client);
-            }
-            // the tick itself may have handed the body to someone else
-            if (skill == currentSkill && skill.isFinished()) {
-                LOGGER.info("Skill " + skill.getClass().getSimpleName() + " finished. Result: " + skill.getResult());
-                String action = currentActionName;
-                String requestId = currentRequestId;
-                String reflex = currentReflex;
-                currentSkill = null;
-                currentActionName = "idle";
-                currentRequestId = null;
-                currentReflex = null;
-                currentPhase = null;
-                skill.stop(client);
-
-                if (requestId != null) {
-                    broadcast(Protocol.finished(action, requestId, skill.getResult(), skill.message(),
-                            skill.log(), skill.getFeedback(), null));
-                } else if (reflex != null) {
-                    String how = skill.message();
-                    broadcast(Protocol.reflex(reflex, "finished",
-                            (how.isBlank() ? reflex : how) + " (" + skill.getResult() + ")", null));
-                }
-            }
         }
+        RUNNER.tick();
 
-        tickSide(client);
-
-        if (currentSkill == null && sideTasks.isEmpty()) {
+        if (RUNNER.idle()) {
             // Passive Idle Behavior
             handleIdle(client);
-        }
-    }
-
-    private static boolean overBudget() {
-        int budget = com.example.beacraft.utils.Budgets.ticks(
-                currentReflex != null ? "reflex_" + currentReflex : currentActionName);
-        return budget > 0 && ++ticksRunning > budget;
-    }
-
-    /**
-     * The action ran past its budget: stop it and say what it was doing. The
-     * agent's own wait is longer, so this answer always reaches it.
-     */
-    private static void expire(Minecraft client) {
-        Skill skill = currentSkill;
-        String action = currentActionName;
-        String requestId = currentRequestId;
-        String reflex = currentReflex;
-        int seconds = com.example.beacraft.utils.Budgets.seconds(reflex != null ? "reflex_" + reflex : action);
-        currentSkill = null;
-        currentActionName = "idle";
-        currentRequestId = null;
-        currentReflex = null;
-        currentPhase = null;
-        skill.stop(client);
-        String progress = skill.describeProgress();
-        String doing = progress.isBlank() ? skill.message() : progress;
-        String why = "gave up after " + seconds + " s" + (doing.isBlank() ? "" : ": " + doing);
-        LOGGER.warn(action + " " + why);
-        if (requestId != null) {
-            broadcast(Protocol.finished(action, requestId, "FAILURE_TIMEOUT", why, skill.log(), skill.getFeedback(),
-                    null));
-        } else if (reflex != null) {
-            broadcast(Protocol.reflex(reflex, "finished", reflex + " " + why, null));
-        }
-    }
-
-    private static void tickSide(Minecraft client) {
-        Iterator<SideTask> it = sideTasks.iterator();
-        while (it.hasNext()) {
-            SideTask task = it.next();
-            task.skill.tick(client);
-            task.ticks++;
-            // only a glance is cut short: it turns the head, and the head steers the walk
-            boolean glance = task.action.equals("look_at");
-            if (task.skill.isFinished() || (glance && currentSkill != null && task.ticks >= SIDE_BUDGET_TICKS)) {
-                it.remove();
-                finishSide(task);
-            }
         }
     }
 

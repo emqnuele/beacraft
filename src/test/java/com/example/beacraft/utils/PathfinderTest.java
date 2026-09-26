@@ -368,4 +368,26 @@ class PathfinderTest {
         assertTrue(result.nodes().stream().noneMatch(n -> n.pos.getY() != 1), "climbed onto the fence: " + result.nodes());
         assertTrue(result.nodes().stream().anyMatch(n -> Math.abs(n.pos.getZ()) >= 6), "did not go round");
     }
+
+    @Test
+    @DisplayName("a search done a slice at a time gives the same route as one done in one go")
+    void slicedSearchMatchesOneGo() {
+        FakeWorld world = FakeWorld.flatGroundAt(0).box(FakeWorld.Kind.SOLID, 10, 1, -20, 10, 2, 19);
+        PathOptions options = PathOptions.walkOnly();
+
+        PathResult whole = Pathfinder.findPath(at(0, 1, 0), at(20, 1, 0), world, options);
+        Pathfinder.Run run = Pathfinder.start(at(0, 1, 0), at(20, 1, 0), 0.0, world, options);
+        PathResult sliced = null;
+        int slices = 0;
+        while (sliced == null) {
+            sliced = run.step(10);
+            slices++;
+        }
+
+        assertTrue(slices > 1, "a detour round a 40-block wall takes more than ten nodes");
+        assertSame(whole.status(), sliced.status());
+        assertEquals(whole.nodes().stream().map(n -> n.pos).toList(), sliced.nodes().stream().map(n -> n.pos).toList());
+        assertEquals(whole.nodesEvaluated(), sliced.nodesEvaluated());
+        assertSame(sliced, run.step(10), "a finished search keeps its answer");
+    }
 }

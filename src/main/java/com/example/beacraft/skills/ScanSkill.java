@@ -28,6 +28,7 @@ public class ScanSkill implements Skill {
     private static final int BLOCKS_PER_TICK = 100_000;
 
     private String query;
+    private java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState> wanted;
     private int radius;
     private int count;
     private BlockPos center;
@@ -53,6 +54,7 @@ public class ScanSkill implements Skill {
         count = params.has("count") ? Math.max(1, Math.min(MAX_COUNT, params.get("count").getAsInt()))
                 : DEFAULT_COUNT;
         center = client.player.blockPosition();
+        wanted = SmartBlockMatcher.compile(query);
     }
 
     @Override
@@ -109,7 +111,7 @@ public class ScanSkill implements Skill {
         if (p.getY() < client.level.getMinY() || p.getY() > client.level.getMaxY()) {
             return;
         }
-        if (SmartBlockMatcher.matches(client.level.getBlockState(p), query)) {
+        if (wanted.test(client.level.getBlockState(p))) {
             found.add(p);
         }
     }
@@ -135,9 +137,16 @@ public class ScanSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
-        if (!finished) {
-            conclude();
+        if (finished) {
+            return;
         }
+        if (found.isEmpty()) {
+            // cut short: "there is none" would be a claim about blocks it never looked at
+            finish("INTERRUPTED", "stopped after looking within " + Math.max(0, shell - 1) + " blocks; no "
+                    + query + " so far.");
+            return;
+        }
+        conclude();
     }
 
     @Override

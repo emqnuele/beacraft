@@ -17,6 +17,10 @@ public final class Budgets {
     public static final int DEFAULT_SECONDS = 45;
 
     private static final Map<String, Integer> SECONDS;
+    // reflexes are not the agent's to wait for, so they are not announced
+    private static final Map<String, Integer> REFLEX_SECONDS = Map.of(
+            // a request asked for mid-fall is refused until the clutch is over: it must not hang on
+            "reflex_clutch", 10);
 
     static {
         Map<String, Integer> m = new LinkedHashMap<>();
@@ -41,7 +45,8 @@ public final class Budgets {
 
     /** Seconds the action may run; 0 means it has no limit. */
     public static int seconds(String action) {
-        return SECONDS.getOrDefault(action, DEFAULT_SECONDS);
+        Integer reflex = REFLEX_SECONDS.get(action);
+        return reflex != null ? reflex : SECONDS.getOrDefault(action, DEFAULT_SECONDS);
     }
 
     public static int ticks(String action) {

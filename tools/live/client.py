@@ -6,6 +6,7 @@
 
     uv run tools/live/client.py
     uv run tools/live/client.py --baritone ~/Downloads/baritone-api-fabric-1.19.0.jar --mode plan
+    uv run tools/live/client.py --server 127.0.0.1:25566     # through tools/live/proxy.py, with ping
 
 Writes the options that keep a test client from pausing, beeping or asking
 questions into run/options.txt, then runs `gradlew runClient` as player `Bea`.
@@ -80,13 +81,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--baritone", help="the Baritone mod jar to run the client with")
     ap.add_argument("--mode", default="full", choices=["off", "plan", "full"], help="baritoneMode")
+    ap.add_argument("--server", default="127.0.0.1:25565",
+                    help="where to join; 127.0.0.1:25566 goes through tools/live/proxy.py")
     opts = ap.parse_args()
     if not (JAVA_HOME / "bin" / "java").exists():
         sys.exit("no portable JDK: run `make setup` first")
     write_options()
     set_baritone(opts.baritone, opts.mode)
     env = dict(os.environ, JAVA_HOME=str(JAVA_HOME))
-    args = "--quickPlayMultiplayer 127.0.0.1:25565 --username Bea --width 854 --height 480"
+    args = f"--quickPlayMultiplayer {opts.server} --username Bea --width 854 --height 480"
     sys.exit(subprocess.call(
         ["./gradlew", "runClient", "--console=plain", f"--args={args}"], cwd=ROOT, env=env))
 

@@ -26,4 +26,12 @@ class BudgetsTest {
         assertEquals(0, Budgets.seconds("follow_player"));
         assertEquals(0, Budgets.ticks("follow_player"));
     }
+
+    @Test
+    @DisplayName("a clutch has a short budget of its own, and reflexes are not announced to the agent")
+    void reflexes() {
+        assertEquals(10, Budgets.seconds("reflex_clutch"));
+        assertEquals(Budgets.DEFAULT_SECONDS, Budgets.seconds("reflex_eat"));
+        assertEquals(false, Budgets.table().containsKey("reflex_clutch"));
+    }
 }

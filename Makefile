@@ -128,6 +128,11 @@ live-server: setup
 live-client: setup
 	@uv run tools/live/client.py $(ARGS)
 
+## live-proxy: un proxy TCP con ping tra client e server (ARGS="--delay 200"; il client con ARGS="--server 127.0.0.1:25566")
+.PHONY: live-proxy
+live-proxy:
+	@uv run tools/live/proxy.py $(ARGS)
+
 ## live-test: gli scenari live, mod contro mondo (ARGS="--only place,mine")
 .PHONY: live-test
 live-test:

@@ -37,4 +37,20 @@ public interface Skill {
     default List<String> log() {
         return List.of();
     }
+
+    /**
+     * Aiming right now (a click, a swing): a glance asked for meanwhile waits,
+     * because the server takes the look it last received for the click.
+     */
+    default boolean holdsHead() {
+        return false;
+    }
+
+    /**
+     * Goes on for as long as it is wanted (following someone): the request is
+     * answered as soon as it has started, and its end is reported on its own.
+     */
+    default boolean answersAtStart() {
+        return false;
+    }
 }

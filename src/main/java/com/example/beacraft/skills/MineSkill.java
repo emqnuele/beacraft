@@ -4,6 +4,7 @@ import com.example.beacraft.utils.Fmt;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.RotationUtils;
+import com.example.beacraft.utils.ServerTruth;
 import com.example.beacraft.utils.StandingSpots;
 import com.example.beacraft.utils.VeinSearch;
 import com.example.beacraft.utils.WorldOracle;
@@ -41,8 +42,10 @@ public class MineSkill implements Skill {
 
     // walks that end short of a spot, per block, before that block is given up
     private static final int MAX_NAV_FAILURES = 2;
-    // ticks the world gets to take a broken block back before it counts
-    private static final int CONFIRM_TICKS = 4;
+    // ticks the server gets to answer for a broken block before it counts as not broken
+    private static final int ANSWER_TICKS = 40;
+    // a block the server keeps putting back is protected (a claim, spawn protection): stop trying
+    private static final int MAX_ROLLBACKS = 3;
     // a block that has not broken in this long is not going to
     private static final int MAX_BREAK_TICKS = 400;
     private static final float AIM_SPEED = 12.0f;
@@ -66,7 +69,12 @@ public class MineSkill implements Skill {
     private final Set<BlockPos> triedSpots = new HashSet<>();
     private int navFailures;
     private int breakTicks;
-    private int confirmTicks;
+    private int answerTicks;
+    private int rollbacks;
+    private int protectedBlocks;
+    // what the target was when she started on it, and what sat on top of it
+    private net.minecraft.world.level.block.Block breaking;
+    private net.minecraft.world.level.block.Block onTop;
     private boolean toolChecked;
 
     private MoveSkill move;
@@ -146,6 +154,7 @@ public class MineSkill implements Skill {
             target = queue.poll();
             navFailures = 0;
             breakTicks = 0;
+            rollbacks = 0;
             triedSpots.clear();
             if (target == null) {
                 afterLastBlock(client);
@@ -153,8 +162,8 @@ public class MineSkill implements Skill {
             }
         }
         BlockState here = client.level.getBlockState(target);
-        if (here.isAir()) {
-            target = null; // gone already: somebody else, or it fell
+        if (here.isAir() || here.getCollisionShape(client.level, target).isEmpty() && !here.getFluidState().isEmpty()) {
+            target = null; // gone already: somebody else, it fell, or water took its place
             return;
         }
 
@@ -177,6 +186,8 @@ public class MineSkill implements Skill {
         if (inReach(client, target)) {
             Hands.hold(client, Hands.bestToolSlot(client.player.getInventory(), here));
             breakTicks = 0;
+            breaking = here.getBlock();
+            onTop = client.level.getBlockState(target.above()).getBlock();
             state = State.BREAKING;
             return;
         }
@@ -292,8 +303,9 @@ public class MineSkill implements Skill {
 
     private void breakTarget(Minecraft client) {
         BlockState now = client.level.getBlockState(target);
-        if (now.isAir()) {
-            confirmTicks = CONFIRM_TICKS;
+        // broken as far as the client can tell: air, or the water that flowed in
+        if (now.getBlock() != breaking) {
+            answerTicks = 0;
             state = State.CONFIRMING;
             return;
         }
@@ -330,20 +342,52 @@ public class MineSkill implements Skill {
         }
     }
 
+    /**
+     * The client shows a broken block the moment it breaks; the server's
+     * answer comes later, and only that one counts. Water or lava flowing into
+     * the hole is a broken block, and so is sand from above falling into it.
+     */
     private void confirm(Minecraft client) {
-        if (!client.level.getBlockState(target).isAir()) {
+        if (!ServerTruth.settled(client.level, target)) {
+            if (++answerTicks < ANSWER_TICKS) {
+                return;
+            }
+            otherMisses.add("the server never answered for " + kind + " at " + Fmt.pos(target) + " (lag?)");
+            target = null;
+            state = State.PREPARE;
+            return;
+        }
+        BlockState now = client.level.getBlockState(target);
+        if (now.getBlock() == breaking && !refill(client)) {
+            if (++rollbacks >= MAX_ROLLBACKS) {
+                protectedBlocks++;
+                otherMisses.add("the server put " + kind + " at " + Fmt.pos(target) + " back " + rollbacks
+                        + " times: it is protected here");
+                target = null;
+                state = State.PREPARE;
+                return;
+            }
             log.add("the server put " + Fmt.pos(target) + " back; trying again");
             breakTicks = 0;
             state = State.BREAKING;
             return;
         }
-        if (--confirmTicks > 0) {
-            return;
-        }
         blocksMined++;
-        log.add("broke " + kind + " at " + Fmt.pos(target) + " standing at " + Fmt.pos(client.player.blockPosition()));
+        String filled = now.getBlock() == breaking ? " (" + kind + " from above fell into its place)"
+                : !now.getFluidState().isEmpty() ? " (" + Hands.id(now) + " flowed in)" : "";
+        log.add("broke " + kind + " at " + Fmt.pos(target) + " standing at " + Fmt.pos(client.player.blockPosition())
+                + filled);
         target = null;
         state = State.PREPARE;
+    }
+
+    // the same block again, because the one on top of it fell down: sand, gravel
+    private boolean refill(Minecraft client) {
+        if (!(breaking instanceof FallingBlock) || onTop != breaking
+                || client.level.getBlockState(target.above()).getBlock() == breaking) {
+            return false;
+        }
+        return true;
     }
 
     private void afterLastBlock(Minecraft client) {
@@ -404,7 +448,9 @@ public class MineSkill implements Skill {
         }
         parts.addAll(otherMisses);
         if (blocksMined == 0) {
-            result = !outOfReach.isEmpty() && otherMisses.isEmpty() ? "FAILURE_UNREACHABLE" : "FAILURE_NOTHING_MINED";
+            result = !outOfReach.isEmpty() && otherMisses.isEmpty() ? "FAILURE_UNREACHABLE"
+                    : protectedBlocks > 0 && protectedBlocks == otherMisses.size() && outOfReach.isEmpty()
+                            ? "FAILURE_PROTECTED" : "FAILURE_NOTHING_MINED";
             if (parts.isEmpty()) {
                 parts.add("nothing was mined");
             }
@@ -484,6 +530,11 @@ public class MineSkill implements Skill {
             reason = "stopped after mining " + blocksMined + " " + kind;
         }
         state = State.FINISHED;
+    }
+
+    @Override
+    public boolean holdsHead() {
+        return state == State.BREAKING;
     }
 
     @Override

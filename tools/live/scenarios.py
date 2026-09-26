@@ -45,6 +45,8 @@ class Row:
     world: str = ""
     ok: bool = False
     seconds: float = 0.0
+    # it could not be tried here (the game has the focus): neither a pass nor a fail
+    skipped: bool = False
 
 
 @dataclass
@@ -396,7 +398,7 @@ def e_focus(c: Ctx, row: Row) -> None:
         front = _frontmost()
     if not front or front.lower() == "java":
         row.said = "skipped: the game has the focus (pass --unfocus to move it away)"
-        row.ok = True
+        row.skipped = True
         return
     _mine_near(c, row)
     row.world += f" frontmost={front}"
@@ -816,7 +818,7 @@ def _pen(c: Ctx, door: str) -> None:
 
 
 @scenario("M-door", "move", "move_to inside a roofed stone pen whose only way in is a closed oak door",
-          "opens the door and walks in; the door and every wall block still there")
+          "opens the door, walks in and shuts it behind her; the door and every wall block still there")
 def m_door(c: Ctx, row: Row) -> None:
     _pen(c, "oak_door")
     c.w.give("stone_pickaxe", 1)
@@ -826,8 +828,9 @@ def m_door(c: Ctx, row: Row) -> None:
     door = c.w.is_block((4, FEET, 0), "oak_door")
     walls = c.w.placed([(4, FEET, -2), (4, FEET, 2), (4, FEET + 1, 1), (4, FEET + 1, -1), (4, FEET, 1), (4, FEET, -1)],
                        "stone")
-    row.said, row.world = text_of(p), f"x={x:.1f} z={z:.1f} door={door} walls={walls}/6"
-    row.ok = succeeded(p) and 5 <= x < 8 and door and walls == 6 and "door" in text_of(p)
+    shut = c.w.is_block((4, FEET, 0), "oak_door[open=false]")
+    row.said, row.world = text_of(p), f"x={x:.1f} z={z:.1f} door={door} shut={shut} walls={walls}/6"
+    row.ok = succeeded(p) and 5 <= x < 8 and door and walls == 6 and "door" in text_of(p) and shut
 
 
 @scenario("M-glass", "move", "move_to into a stone cell whose side facing her is glass, pickaxe carried",
@@ -884,6 +887,20 @@ def m_nudge(c: Ctx, row: Row) -> None:
     row.said, row.world = said, f"x={c.w.pos()[0]:.1f}"
     stuck = result_of(p).startswith("FAILURE") or "stuck" in text_of(p)
     row.ok = stuck and "stepped aside" in said and row.seconds < 40
+
+
+@scenario("M-pit", "move", "move_to from the bottom of a 2-deep pit, a few blocks of dirt in her pocket",
+          "pillars out on the dirt and gets there, well inside 30 s")
+def m_pit(c: Ctx, row: Row) -> None:
+    c.w.fill((0, FEET - 2, 0), (0, FEET - 1, 0), "air")
+    c.w.cmd(f"tp {c.w.player} 0.5 {FEET - 2} 0.5")
+    c.w.give("dirt", 8)
+    c.fresh()
+    p, row.seconds = c.run("move_to", timeout=100.0, x=-4, y=FEET, z=4)
+    x, y, z = c.settled_pos()
+    row.said, row.world = text_of(p), f"at ({x:.1f}, {y:.1f}, {z:.1f})"
+    row.ok = row.seconds < 30 and succeeded(p) and y >= FEET
+    c.w.restore_ground((0, 0, 0), (0, 0, 0))
 
 
 @scenario("M-away", "move", "move_away 8 on open ground",
@@ -1083,6 +1100,254 @@ def _named_blocks(state: Packet) -> set:
     return names
 
 
+# --- the server says no --------------------------------------------------------
+# spawn protection is the server refusing her where the client has no way to know:
+# the client places or breaks at once, as a prediction, and only the server's answer
+# says whether it stayed. Run these through tools/live/proxy.py too: with ping, a
+# check that reads the prediction reports the block as placed.
+
+@scenario("P-place", "protect", "place_block 2 blocks away where the server refuses her (spawn protection)",
+          "not SUCCESS, and nothing placed")
+def p_place(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 16)
+    c.w.protect((0, FEET, 0))
+    c.fresh()
+    p, row.seconds = c.run("place_block", timeout=30.0, x=2, y=FEET, z=0, block="cobblestone")
+    placed = c.w.is_block((2, FEET, 0), "cobblestone")
+    row.said, row.world = text_of(p), f"placed={placed}"
+    row.ok = not placed and result_of(p) == "FAILURE_NOT_PLACED"
+
+
+@scenario("P-mine", "protect", "mine_block stone 2 blocks away where the server refuses her",
+          "FAILURE_PROTECTED once the server put it back three times; the stone still there")
+def p_mine(c: Ctx, row: Row) -> None:
+    # a cell no other scenario digs: vanilla only checks the protection when a dig starts, and a
+    # stop for the cell dug last is finished without looking (ServerPlayerGameMode, bytecode)
+    cell = (-2, FEET, -3)
+    c.w.set_block(cell, "stone")
+    c.w.give("stone_pickaxe", 1)
+    c.w.protect((0, FEET, 0))
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=70.0, x=cell[0], y=cell[1], z=cell[2])
+    stone = c.w.is_block(cell, "stone")
+    row.said, row.world = text_of(p), f"stone_kept={stone}"
+    row.ok = stone and result_of(p) == "FAILURE_PROTECTED" and row.seconds < 30
+
+
+@scenario("P-build", "protect", "build a row of 3 cobblestone where the server refuses her",
+          "nothing built, and the answer says so")
+def p_build(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 16)
+    c.w.protect((0, FEET, 0))
+    c.fresh()
+    p, row.seconds = c.run("build", timeout=620.0, origin={"x": 1, "y": FEET, "z": 2},
+                           ops=[{"op": "fill", "from": [0, 0, 0], "to": [2, 0, 0], "block": "cobblestone"}])
+    placed = c.w.placed([(1, FEET, 2), (2, FEET, 2), (3, FEET, 2)], "cobblestone")
+    row.said, row.world = text_of(p), f"placed {placed}/3"
+    row.ok = placed == 0 and result_of(p) == "FAILURE_NOTHING_BUILT"
+
+
+# --- a fight that goes nowhere ---------------------------------------------------
+
+def _defends(c: Ctx, t0: float) -> list[Packet]:
+    return [q for q in c.mod.since(t0) if q.get("type") == "reflex" and q.get("reflex") == "defend"]
+
+
+def _unreachable_fight(c: Ctx, row: Row, zombie: tuple[int, int, int], tags: str = "") -> None:
+    zx, zy, zz = zombie
+    if zy > FEET:
+        c.w.fill((zx, FEET, zz), (zx, zy - 1, zz), "stone")
+    c.w.cmd(f"summon zombie {zx + 0.5} {zy} {zz + 0.5} {{NoAI:1b,PersistenceRequired:1b{tags}}}")
+    c.w.give("iron_sword", 1)
+    c.fresh()
+    hit = f"damage {c.w.player} 2 minecraft:mob_attack by @e[type=zombie,limit=1,sort=nearest]"
+    t0 = time.time()
+    c.w.cmd(hit)
+    ended = c.mod.wait_for(t0, lambda q: q.get("type") == "reflex" and q.get("reflex") == "defend"
+                           and q.get("event") == "finished", 60.0)
+    fight = time.time() - t0
+    # the same zombie again, inside the cooldown: no second fight, and a walk goes through untouched
+    t1 = time.time()
+    c.w.cmd(hit)
+    walk, _ = c.run("move_to", timeout=40.0, x=zx - 10, y=FEET, z=zz + 6)
+    time.sleep(1.0)
+    again = [q for q in _defends(c, t1) if q.get("event") == "started"]
+    c.w.cmd("kill @e[type=zombie]")
+    row.seconds = fight
+    row.said = (ended or {}).get("message", "(the fight never ended)") + " | " + text_of(walk)
+    row.world = f"fight {fight:.1f} s, fights started again: {len(again)}"
+    row.ok = ended is not None and fight < 50 and not again and succeeded(walk)
+
+
+@scenario("T-high", "fight", "hit by an invulnerable zombie 2 blocks away (every blow lands, none hurts)",
+          "the fight ends by itself; the zombie is left alone after that and a walk goes through")
+def t_high(c: Ctx, row: Row) -> None:
+    _unreachable_fight(c, row, (2, FEET, 0), ",Invulnerable:1b")
+
+
+@scenario("T-far", "fight", "hit by a zombie on a pillar 5 up, 8 away (no way up)",
+          "the chase gives up by itself; the zombie is left alone after that and a walk goes through")
+def t_far(c: Ctx, row: Row) -> None:
+    _unreachable_fight(c, row, (8, FEET + 5, 0))
+
+
+# --- mining what does not stay air ---------------------------------------------------
+
+@scenario("M-water", "mine", "mine_block stone that water flows into once it breaks",
+          "SUCCESS in seconds, not 20 s of 'the server put it back'")
+def m_water(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 0), "stone")
+    for cell in [(4, FEET, 0), (3, FEET, 1), (3, FEET, -1), (3, FEET + 1, 0)]:
+        c.w.set_block(cell, "glass")
+    c.w.set_block((3, FEET, 0), "water")
+    c.w.give("stone_pickaxe", 1)
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=70.0, x=2, y=FEET, z=0)
+    gone = not c.w.is_block((2, FEET, 0), "stone")
+    row.said, row.world = text_of(p), f"stone_gone={gone}"
+    row.ok = gone and succeeded(p) and row.seconds < 10
+
+
+@scenario("M-sand", "mine", "mine_block the bottom of a 3-high sand column",
+          "SUCCESS: the sand falling into its place is not the server putting it back")
+def m_sand(c: Ctx, row: Row) -> None:
+    c.w.fill((2, FEET, 0), (2, FEET + 2, 0), "sand")
+    c.fresh()
+    p, row.seconds = c.run("mine_block", timeout=70.0, x=2, y=FEET, z=0)
+    left = sum(c.w.is_block((2, y, 0), "sand") for y in range(FEET, FEET + 3))
+    row.said, row.world = text_of(p), f"sand_left={left}/3"
+    row.ok = succeeded(p) and left == 2 and row.seconds < 10
+
+
+# --- finding what does not come --------------------------------------------------------
+
+@scenario("F-leaves", "find", "find_block oak_leaves count=3, no shears",
+          "FAILURE_NO_DROPS after a few leaves, not three minutes of clearing the canopy")
+def f_leaves(c: Ctx, row: Row) -> None:
+    c.w.fill((3, FEET, -2), (6, FEET + 2, 2), "oak_leaves[persistent=true]")
+    c.fresh()
+    p, row.seconds = c.run("find_block", timeout=240.0, block="oak_leaves", count=3)
+    row.said, row.world = text_of(p), f"leaves_carried={c.w.count('oak_leaves')}"
+    row.ok = result_of(p) == "FAILURE_NO_DROPS" and row.seconds < 60
+
+
+@scenario("F-grass", "find", "find_block grass_block count=2",
+          "SUCCESS: grass drops dirt, and dirt is what counts")
+def f_grass(c: Ctx, row: Row) -> None:
+    c.fresh()
+    p, row.seconds = c.run("find_block", timeout=240.0, block="grass_block", count=2)
+    dirt = c.w.count("dirt")
+    row.said, row.world = text_of(p), f"dirt={dirt}"
+    row.ok = succeeded(p) and dirt >= 2
+
+
+@scenario("F-full", "find", "find_block stone with every inventory slot full of sticks",
+          "FAILURE_INVENTORY_FULL at once")
+def f_full(c: Ctx, row: Row) -> None:
+    for slot in range(36):
+        c.w.cmd(f"item replace entity {c.w.player} container.{slot} with stick 64")
+    c.w.give("stone", 1)
+    c.w.set_block((2, FEET, 0), "stone")
+    c.fresh()
+    p, row.seconds = c.run("find_block", timeout=240.0, block="stone", count=1)
+    row.said, row.world = text_of(p), f"stone_kept={c.w.is_block((2, FEET, 0), 'stone')}"
+    row.ok = result_of(p) == "FAILURE_INVENTORY_FULL" and row.seconds < 5
+
+
+# --- building round what is someone's, and above her reach ---------------------------------
+
+@scenario("B-chest", "build", "build a 3x1x3 cobblestone floor with clear=true over a chest",
+          "the chest stays (protected, and said so); the other 8 cells are built")
+def b_chest(c: Ctx, row: Row) -> None:
+    c.w.set_block((3, FEET, 3), "chest")
+    c.w.give("cobblestone", 16)
+    c.fresh()
+    p, row.seconds = c.run("build", timeout=620.0, clear=True, origin={"x": 2, "y": FEET, "z": 2},
+                           ops=[{"op": "fill", "from": [0, 0, 0], "to": [2, 0, 2], "block": "cobblestone"}])
+    chest = c.w.is_block((3, FEET, 3), "chest")
+    placed = c.w.placed([(x, FEET, z) for x in (2, 3, 4) for z in (2, 3, 4) if (x, z) != (3, 3)], "cobblestone")
+    row.said, row.world = text_of(p), f"chest_kept={chest} placed {placed}/8"
+    row.ok = chest and placed == 8 and "protected" in text_of(p)
+
+
+TALL = [(x, y, 4) for y in range(FEET, FEET + 10) for x in range(-1, 2)]
+
+
+@scenario("B-tall", "build", "build a 3-wide wall 10 high, cobblestone for it and dirt to stand on",
+          "SUCCESS: the top rows from a pillar, dug back down afterwards")
+def b_tall(c: Ctx, row: Row) -> None:
+    c.w.give("cobblestone", 30)
+    c.w.give("dirt", 32)
+    c.fresh()
+    p, row.seconds = c.run("build", timeout=620.0, origin={"x": -1, "y": FEET, "z": 4},
+                           ops=[{"op": "fill", "from": [0, 0, 0], "to": [2, 9, 0], "block": "cobblestone"}])
+    placed = c.w.placed(TALL, "cobblestone")
+    # from her feet up: the grass under the wall turns to dirt on its own
+    pillars = len(c.w.find("dirt", (0, FEET + 5, 4), r=3, dy=5))
+    row.said, row.world = text_of(p), f"placed {placed}/30, dirt left standing {pillars}"
+    row.ok = placed == 30 and pillars == 0 and succeeded(p)
+
+
+@scenario("H-lock", "build", "build 5 oak_stairs facing east while look_at asks her to look west, over and over",
+          "every stair faces east: a glance waits for the click")
+def h_lock(c: Ctx, row: Row) -> None:
+    c.w.give("oak_stairs", 8)
+    c.fresh()
+    t0 = c.mod.send("build", origin={"x": -2, "y": FEET, "z": 3}, palette={"S": "oak_stairs[facing=east]"},
+                    layers=[["SSSSS"]])
+    rid = c.mod.last_id
+    looks = 0
+    done = None
+    while done is None and time.time() - t0 < 120:
+        c.mod.send("look_at", x=-30, y=FEET + 1, z=3)
+        looks += 1
+        time.sleep(0.3)
+        done = c.mod.wait_for(t0, lambda q: q.get("id") == rid and q.get("status") == "FINISHED", 0.01)
+    row.seconds = time.time() - t0
+    east = sum(c.w.is_block((x, FEET, 3), "oak_stairs[facing=east]") for x in range(-2, 3))
+    row.said, row.world = text_of(done), f"facing east {east}/5 with {looks} look_at sent"
+    row.ok = east == 5 and succeeded(done)
+
+
+# --- reflexes that own the body ---------------------------------------------------------
+
+@scenario("G-clutch", "reflex", "falling 12 blocks with a water bucket in the hotbar, a move_to sent mid-fall",
+          "the move_to is refused while she lands; no damage; the water taken back into the bucket")
+def g_clutch(c: Ctx, row: Row) -> None:
+    c.w.cmd(f"item replace entity {c.w.player} hotbar.3 with water_bucket")
+    c.fresh()
+    health = c.fresh()["player"]["health"]
+    t0 = time.time()
+    c.w.cmd(f"tp {c.w.player} 0.5 {FEET + 12} 0.5")
+    started = c.mod.wait_for(t0, lambda q: q.get("type") == "reflex" and q.get("reflex") == "clutch", 10.0)
+    busy, _ = c.run("move_to", timeout=10.0, x=5, y=FEET, z=0)
+    ended = c.mod.wait_for(t0, lambda q: q.get("type") == "reflex" and q.get("reflex") == "clutch"
+                           and q.get("event") == "finished", 20.0)
+    row.seconds = time.time() - t0
+    time.sleep(1.0)
+    after = c.fresh()["player"]["health"]
+    buckets = c.w.count("water_bucket")
+    water = len(c.w.find("water", (0, FEET, 0), r=2, dy=1))
+    row.said = f"{text_of(busy)} | {(ended or {}).get('message', '(no clutch ended)')}"
+    row.world = f"health {health}->{after} water_bucket={buckets} water_left={water}"
+    row.ok = (started is not None and result_of(busy) == "FAILURE_BUSY" and ended is not None
+              and after >= health and buckets == 1 and water == 0)
+
+
+@scenario("D-dead", "reflex", "a move_to sent the moment she dies",
+          "FAILURE_DEAD, and the respawn reflex after")
+def d_dead(c: Ctx, row: Row) -> None:
+    c.fresh()
+    t0 = time.time()
+    c.w.cmd(f"kill {c.w.player}")
+    time.sleep(0.2)
+    p, row.seconds = c.run("move_to", timeout=10.0, x=5, y=FEET, z=0)
+    back = c.mod.wait_for(t0, lambda q: q.get("type") == "reflex" and q.get("reflex") == "respawn"
+                          and q.get("event") == "finished", 20.0)
+    row.said, row.world = text_of(p), (back or {}).get("message", "(never respawned)")
+    row.ok = result_of(p) == "FAILURE_DEAD" and back is not None
+
+
 # --- runner ------------------------------------------------------------------
 
 def select(only: str) -> list[Scenario]:
@@ -1094,13 +1359,19 @@ def select(only: str) -> list[Scenario]:
 
 def print_table(rows: list[Row]) -> None:
     head = ("id", "said", "world", "s", "")
-    lines = [head] + [(r.sid, _clip(r.said, 70), _clip(r.world, 44), f"{r.seconds:.1f}",
-                       "PASS" if r.ok else "FAIL") for r in rows]
+    lines = [head] + [(r.sid, _clip(r.said, 70), _clip(r.world, 44), f"{r.seconds:.1f}", verdict(r))
+                      for r in rows]
     widths = [max(len(line[i]) for line in lines) for i in range(len(head))]
     for line in lines:
         print("  ".join(cell.ljust(w) for cell, w in zip(line, widths)))
-    passed = sum(r.ok for r in rows)
-    print(f"\n{passed}/{len(rows)} passed")
+    tried = [r for r in rows if not r.skipped]
+    passed = sum(r.ok for r in tried)
+    skipped = len(rows) - len(tried)
+    print(f"\n{passed}/{len(tried)} passed" + (f", {skipped} skipped" if skipped else ""))
+
+
+def verdict(row: Row) -> str:
+    return "SKIP" if row.skipped else "PASS" if row.ok else "FAIL"
 
 
 def _clip(text: str, n: int) -> str:
@@ -1141,7 +1412,7 @@ def main() -> None:
             row.said, row.ok = f"harness error: {type(e).__name__}: {e}", False
         ctx.settle()
         rows.append(row)
-        print(f"{row.sid:9} {'PASS' if row.ok else 'FAIL'}  {_clip(row.said, 90)}", flush=True)
+        print(f"{row.sid:9} {verdict(row)}  {_clip(row.said, 90)}", flush=True)
         with open(args.log, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"row": asdict(row)}) + "\n")
 

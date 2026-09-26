@@ -38,6 +38,13 @@ public class AttackSkill implements Skill {
     private static final double CHASE_DISTANCE = 4.0;
     private MoveSkill chase;
     private net.minecraft.core.BlockPos chaseGoal;
+    // walks that ended short of it: a mob on a pillar or across lava is not worth a third
+    private static final int MAX_FAILED_CHASES = 2;
+    private int failedChases = 0;
+    // no blow has landed in this long: it is out of reach, whatever the distance says
+    private static final int NO_HIT_TICKS = 200;
+    private int ticksSinceHit = 0;
+    private float lastTargetHealth = -1;
     private String message = "";
 
     // Setup Phase Variables
@@ -182,34 +189,8 @@ public class AttackSkill implements Skill {
             return;
         }
 
-        // Death Check (Player)
+        // her own death is the death manager's to report; the fight just ends
         if (client.player.getHealth() <= 0.0f || !client.player.isAlive()) {
-            LOGGER.info("Player is dead. Sending death event.");
-
-            JsonObject deathEvent = new JsonObject();
-            deathEvent.addProperty("type", "game_event");
-            deathEvent.addProperty("event_name", "death");
-
-            JsonObject details = new JsonObject();
-            // Try to find killer? Hard client-side without mixin on damage packet.
-            // Just say "unknown" or "Entity" for now if we don't have recent damage source.
-            // We can assume it might be the target if we are fighting.
-            if (targetEntity != null) {
-                details.addProperty("killer", targetEntity.getType().getDescription().getString());
-            } else {
-                details.addProperty("killer", "unknown");
-            }
-
-            JsonObject coords = new JsonObject();
-            coords.addProperty("x", client.player.getBlockX());
-            coords.addProperty("y", client.player.getBlockY());
-            coords.addProperty("z", client.player.getBlockZ());
-            details.add("coordinates", coords);
-
-            deathEvent.add("details", details);
-
-            ActionManager.broadcast(deathEvent.toString());
-
             stop(client);
             finished = true;
             return;
@@ -242,6 +223,15 @@ public class AttackSkill implements Skill {
             return;
         }
         stopChase(client);
+        // close enough to hit: a target that takes no damage for long is out of reach, whatever the distance says
+        if (noProgress()) {
+            result = "FAILURE_UNREACHABLE";
+            message = "could not hurt " + targetEntity.getType().getDescription().getString() + " in "
+                    + (NO_HIT_TICKS / 20) + " s: it is out of reach, or nothing she has hurts it";
+            stop(client);
+            finished = true;
+            return;
+        }
         handleMovement(client, dist);
 
         // FASE C & D: Attack & Defense
@@ -251,6 +241,15 @@ public class AttackSkill implements Skill {
     /** Far off: walk a real path to it, repathing when it moves more than a few blocks. */
     private void chaseWithPath(Minecraft client) {
         net.minecraft.core.BlockPos goal = targetEntity.blockPosition();
+        if (chase != null && chase.isFinished() && !"SUCCESS".equals(chase.getResult())
+                && chaseGoal != null && chaseGoal.distSqr(goal) <= 9 && ++failedChases >= MAX_FAILED_CHASES) {
+            // the same spot, walked at and missed twice: there is no way to it from here
+            result = "FAILURE_UNREACHABLE";
+            message = "could not get to " + targetEntity.getType().getDescription().getString() + ": no way there";
+            stop(client);
+            finished = true;
+            return;
+        }
         if (chase == null || chaseGoal == null || chaseGoal.distSqr(goal) > 9 || chase.isFinished()) {
             stopChase(client);
             chase = new MoveSkill();
@@ -260,10 +259,27 @@ public class AttackSkill implements Skill {
             p.addProperty("z", goal.getZ());
             p.addProperty("allowPillaring", false);
             p.addProperty("allowBridging", false);
+            // digging after a mob only makes pits under it: one that cannot be walked to is given up on
+            p.addProperty("allowMining", false);
             chase.start(p, client);
             chaseGoal = goal;
         }
         chase.tick(client);
+    }
+
+    /** True once no blow has landed on the target for too long. */
+    private boolean noProgress() {
+        if (!(targetEntity instanceof net.minecraft.world.entity.LivingEntity living)) {
+            return false;
+        }
+        float health = living.getHealth();
+        if (lastTargetHealth < 0 || health < lastTargetHealth || living.hurtTime > 0) {
+            ticksSinceHit = 0;
+        } else {
+            ticksSinceHit++;
+        }
+        lastTargetHealth = health;
+        return ticksSinceHit > NO_HIT_TICKS;
     }
 
     private void stopChase(Minecraft client) {
@@ -821,6 +837,11 @@ public class AttackSkill implements Skill {
     }
 
     @Override
+    public boolean holdsHead() {
+        return !finished && setupDone && targetEntity != null;
+    }
+
+    @Override
     public String getResult() {
         return result;
     }
@@ -838,6 +859,8 @@ public class AttackSkill implements Skill {
         if (message.isEmpty()) {
             if ("FAILURE_TARGET_TOO_FAR".equals(result)) {
                 message = who + " got more than 20 blocks away";
+            } else if ("FAILURE_NOT_FOUND".equals(result)) {
+                message = "no " + who + " anywhere in sight";
             } else if (targetEntity != null && !targetEntity.isAlive()) {
                 message = "killed " + who;
             } else {

@@ -20,8 +20,14 @@ public class DeathManager {
         RESPAWNING
     }
 
+    // the death screen stays up this long: long enough to be seen on stream
+    private static final int CINEMATIC_TICKS = 80;
+    // a respawn the server has not answered in this long is asked for again
+    private static final int RESPAWN_RETRY_TICKS = 100;
+
     private static State currentState = State.ALIVE;
     private static int timer = 0;
+    private static int respawnTries = 0;
 
     // Black AABB (Snapshot)
     private static Vec3 lastDeathPos = null;
@@ -33,6 +39,17 @@ public class DeathManager {
     public static void reset() {
         currentState = State.ALIVE;
         timer = 0;
+        respawnTries = 0;
+    }
+
+    /** Why the body takes no request right now, or null: a dead body cannot walk anywhere. */
+    public static String whyNoRequests() {
+        Minecraft client = Minecraft.getInstance();
+        boolean dying = client != null && client.player != null && client.player.isDeadOrDying();
+        if (currentState == State.ALIVE && !dying) {
+            return null;
+        }
+        return "you are dead and respawning; ask again once you are back";
     }
 
     public static void tick(Minecraft client) {
@@ -50,7 +67,7 @@ public class DeathManager {
                     ActionManager.broadcast(Protocol.reflex("respawn", "started",
                             "died to " + lastKiller + " at " + where(lastDeathPos) + "; respawning", interrupted));
                     currentState = State.DEAD_WAITING;
-                    timer = 80; // 4 seconds (20 tps * 4)
+                    timer = CINEMATIC_TICKS;
                 }
                 break;
 
@@ -60,19 +77,27 @@ public class DeathManager {
                 } else {
                     LOGGER.info("Cinematic wait over. Requesting Respawn...");
                     client.player.respawn();
+                    respawnTries = 1;
                     currentState = State.RESPAWNING;
-                    timer = 20; // Timeout/Buffer
+                    timer = RESPAWN_RETRY_TICKS;
                 }
                 break;
 
             case RESPAWNING:
-                // Wait until alive again
                 if (client.player.isAlive() && client.player.getHealth() > 0) {
                     LOGGER.info("Respawn confirmed. Sending Death Report.");
                     broadcastDeathEvent(client);
                     ActionManager.reportReflex("respawn",
                             "respawned at " + where(client.player.position()), null);
                     currentState = State.ALIVE;
+                    respawnTries = 0;
+                } else if (--timer <= 0) {
+                    // a respawn packet the server dropped (lag, a reconnect) would leave her dead for good
+                    respawnTries++;
+                    LOGGER.warn("Still dead " + (RESPAWN_RETRY_TICKS / 20) + " s after asking to respawn; asking again ("
+                            + respawnTries + ")");
+                    client.player.respawn();
+                    timer = RESPAWN_RETRY_TICKS;
                 }
                 break;
         }

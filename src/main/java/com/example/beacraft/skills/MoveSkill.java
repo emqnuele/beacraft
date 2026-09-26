@@ -31,6 +31,8 @@ public class MoveSkill implements Skill {
         HANDED_OVER,
         /** Stepping aside to get unstuck, then planning again. */
         NUDGING,
+        /** There: waiting for the server to say the doors she shut are shut. */
+        SHUTTING,
         FINISHED
     }
 
@@ -51,7 +53,15 @@ public class MoveSkill implements Skill {
     // this plan still has its first try, the one that breaks nothing
     private boolean gentleFirst = true;
     private final java.util.Set<BlockPos> doorsOpened = new java.util.HashSet<>();
+    // opened by her and still open: shut once she is through, or mobs walk into someone's house at night
+    private final java.util.Set<BlockPos> doorsToShut = new java.util.LinkedHashSet<>();
     private final java.util.Set<BlockPos> doorsShut = new java.util.HashSet<>();
+    // shut at the end of the walk, each with the clicks it has had: the server's answer decides
+    private final java.util.Map<BlockPos, Integer> shutting = new java.util.LinkedHashMap<>();
+    private int shutWait = 0;
+    // ticks the server gets to answer a click on a door, and clicks before a door is left as it is
+    private static final int SHUT_ANSWER_TICKS = 40;
+    private static final int SHUT_CLICKS = 2;
     private int doorWait = 0;
     private boolean nudged = false;
     private BlockPos nudgedAt;
@@ -83,6 +93,9 @@ public class MoveSkill implements Skill {
     private boolean partialPath = false;
     private int replans = 0;
     private int stalls = 0;
+    // stalls per step, across plans: a fresh plan that gets one step further and stops at the same
+    // one again used to reset the count, and the walk went round that loop until the watchdog ended it
+    private final java.util.Map<BlockPos, Integer> stallsAt = new java.util.HashMap<>();
     private boolean stuck = false;
     private double closestApproach = Double.MAX_VALUE;
     private PathResult.Status lastStatus = PathResult.Status.FAILED;
@@ -290,6 +303,8 @@ public class MoveSkill implements Skill {
                 PathNode targetNode = currentPath.get(pathIndex);
                 if (doorWait > 0) {
                     doorWait--;
+                } else {
+                    shutDoorsBehind(client, false);
                 }
                 if (progress.tick(distanceTo(client, targetNode))) {
                     stopSubSkill(client);
@@ -298,11 +313,14 @@ public class MoveSkill implements Skill {
                         progress.reset();
                         return;
                     }
-                    if (++stalls >= MAX_STALLS && nudge(client)) {
+                    stalls++;
+                    stalls = Math.max(stalls, stallsAt.merge(targetNode.pos, 1, Integer::sum));
+                    if (stalls >= MAX_STALLS && nudge(client)) {
                         // once, before giving up: a few steps aside and a fresh plan
                         LOGGER.warn("No ground gained towards " + targetNode.pos + " after " + stalls
                                 + " fresh plans; stepping aside first");
                         stalls = 0;
+                        stallsAt.clear();
                         return;
                     }
                     if (stalls >= MAX_STALLS) {
@@ -330,6 +348,7 @@ public class MoveSkill implements Skill {
                 }
                 for (BlockPos door : doorsShut) {
                     if (closedDoor(door, client) == null && doorsOpened.add(door)) {
+                        doorsToShut.add(door);
                         log.add("opened the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door))
                                 + " at " + com.example.beacraft.utils.Fmt.pos(door));
                     }
@@ -347,6 +366,10 @@ public class MoveSkill implements Skill {
                 }
                 break;
 
+            case SHUTTING:
+                checkShut(client);
+                break;
+
             case FINISHED:
                 break;
         }
@@ -362,6 +385,7 @@ public class MoveSkill implements Skill {
      */
     private void reachedEndOfPath(Minecraft client) {
         stopSubSkill(client);
+        shutDoorsBehind(client, true);
         double distance = Math.sqrt(client.player.blockPosition().distSqr(targetPos));
         lastDistance = distance;
         LOGGER.info("Path ended at " + client.player.position() + " (" + pathIndex + "/"
@@ -372,7 +396,7 @@ public class MoveSkill implements Skill {
 
         if (distance <= Math.max(range, ARRIVAL_TOLERANCE)) {
             this.result = "SUCCESS";
-            finished();
+            finishAfterDoors();
             return;
         }
 
@@ -395,7 +419,7 @@ public class MoveSkill implements Skill {
         }
         LOGGER.warn("Stopped " + com.example.beacraft.utils.Fmt.num(distance) + " blocks short of " + targetPos);
         this.result = "FAILURE";
-        finished();
+        finishAfterDoors();
     }
 
     /**
@@ -421,7 +445,7 @@ public class MoveSkill implements Skill {
      * down when the next step is more of the same.
      */
     private void stepForwardIfArrived(Minecraft client) {
-        int next = PathFollower.advance(currentPath, pathIndex, client.player.position());
+        int next = PathFollower.advance(currentPath, pathIndex, client.player.position(), client.player.onGround());
         if (next == pathIndex) {
             return;
         }
@@ -623,22 +647,140 @@ public class MoveSkill implements Skill {
         if (door == null || doorWait > 0 || !client.player.isWithinBlockInteractionRange(door, 0.0)) {
             return false;
         }
-        Vec3 eyes = client.player.getEyePosition();
-        Vec3 centre = Vec3.atCenterOf(door);
-        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
-        client.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, centre);
-        // crouched, the click would place what she holds instead of opening the door
-        client.options.keyShift.setDown(false);
-        client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND,
-                new net.minecraft.world.phys.BlockHitResult(centre, face, door, false));
-        client.player.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        click(door, client);
         if (doorsOpened.add(door)) {
             log.add("opened the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door)) + " at "
                     + com.example.beacraft.utils.Fmt.pos(door));
         }
+        doorsToShut.add(door);
         doorWait = DOOR_CLICK_TICKS;
         LOGGER.info("Opened the door at " + door);
         return true;
+    }
+
+    /**
+     * Shut the doors she opened once she is through: two blocks past one, with
+     * the rest of the path not going back through it. At the end of the walk
+     * every one still in reach is shut; one out of reach is said to be left open.
+     */
+    private void shutDoorsBehind(Minecraft client, boolean walkOver) {
+        java.util.Iterator<BlockPos> it = doorsToShut.iterator();
+        while (it.hasNext()) {
+            BlockPos door = it.next();
+            if (!isOpenDoor(door, client)) {
+                it.remove(); // someone else shut it, or it is gone
+                continue;
+            }
+            if (inBody(door, client) || !walkOver && (stillOnPath(door) || client.player.position()
+                    .distanceTo(Vec3.atBottomCenterOf(door)) < 2.0)) {
+                continue;
+            }
+            if (!client.player.isWithinBlockInteractionRange(door, 0.0)) {
+                if (walkOver) {
+                    it.remove();
+                    log.add("left the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door)) + " at "
+                            + com.example.beacraft.utils.Fmt.pos(door) + " open: out of reach");
+                }
+                continue;
+            }
+            click(door, client);
+            it.remove();
+            if (walkOver) {
+                shutting.put(door, 1);
+            }
+            log.add("shut the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door)) + " at "
+                    + com.example.beacraft.utils.Fmt.pos(door) + " behind her");
+            doorWait = DOOR_CLICK_TICKS;
+            if (!walkOver) {
+                return; // one door a tick while walking: the head turns to it
+            }
+        }
+    }
+
+    /** Done walking; the doors she shut at the end still have to be seen shut by the server. */
+    private void finishAfterDoors() {
+        if (shutting.isEmpty()) {
+            finished();
+            return;
+        }
+        if (planner != null) {
+            planner.cancel();
+        }
+        shutWait = 0;
+        state = State.SHUTTING;
+    }
+
+    /**
+     * A click shuts a door on the client at once; the server's answer says
+     * whether it is shut. One that is still open gets one more click; after
+     * that it is said to be left open.
+     */
+    private void checkShut(Minecraft client) {
+        java.util.Iterator<java.util.Map.Entry<BlockPos, Integer>> it = shutting.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<BlockPos, Integer> e = it.next();
+            BlockPos door = e.getKey();
+            if (!com.example.beacraft.utils.ServerTruth.settled(client.level, door) && ++shutWait < SHUT_ANSWER_TICKS) {
+                return;
+            }
+            if (!isOpenDoor(door, client)) {
+                it.remove();
+                continue;
+            }
+            if (e.getValue() < SHUT_CLICKS && client.player.isWithinBlockInteractionRange(door, 0.0)
+                    && !inBody(door, client)) {
+                click(door, client);
+                e.setValue(e.getValue() + 1);
+                shutWait = 0;
+                return;
+            }
+            it.remove();
+            log.add("left the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door)) + " at "
+                    + com.example.beacraft.utils.Fmt.pos(door) + " open: it would not stay shut");
+        }
+        finished();
+    }
+
+    private static boolean isOpenDoor(BlockPos p, Minecraft client) {
+        BlockState s = client.level.getBlockState(p);
+        if (s.getBlock() instanceof net.minecraft.world.level.block.DoorBlock door && door.type().canOpenByHand()) {
+            return s.getValue(net.minecraft.world.level.block.DoorBlock.OPEN);
+        }
+        return s.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock
+                && s.getValue(net.minecraft.world.level.block.FenceGateBlock.OPEN);
+    }
+
+    // a door's two halves: standing in either one, shutting it would push her out
+    private static boolean inBody(BlockPos door, Minecraft client) {
+        net.minecraft.world.phys.AABB body = client.player.getBoundingBox();
+        return body.intersects(new net.minecraft.world.phys.AABB(door))
+                || body.intersects(new net.minecraft.world.phys.AABB(door.above()))
+                || body.intersects(new net.minecraft.world.phys.AABB(door.below()));
+    }
+
+    private boolean stillOnPath(BlockPos door) {
+        if (currentPath == null) {
+            return false;
+        }
+        for (int i = pathIndex; i < currentPath.size(); i++) {
+            BlockPos feet = currentPath.get(i).pos;
+            if (feet.equals(door) || feet.above().equals(door)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void click(BlockPos door, Minecraft client) {
+        Vec3 eyes = client.player.getEyePosition();
+        Vec3 centre = Vec3.atCenterOf(door);
+        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+        client.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, centre);
+        // crouched, the click would place what she holds instead of working the door
+        client.options.keyShift.setDown(false);
+        client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(centre, face, door, false));
+        client.player.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
     }
 
     /** Stuck against a shut door or gate she can reach: open the nearest one. */
@@ -786,6 +928,8 @@ public class MoveSkill implements Skill {
         }
         client.options.keyUp.setDown(false);
         client.options.keyJump.setDown(false);
+        // a sprint key left down makes the next step anyone takes a sprint
+        client.options.keySprint.setDown(false);
     }
 
     private void finished() {
@@ -801,7 +945,8 @@ public class MoveSkill implements Skill {
 
     @Override
     public void stop(Minecraft client) {
-        if (state != State.FINISHED) {
+        // already there and only watching a door shut: the walk itself is over, and says how it went
+        if (state != State.FINISHED && state != State.SHUTTING) {
             stoppedEarly = true; // told to stop, not arrived: the answer must not say otherwise
             result = "INTERRUPTED";
         }

@@ -12,6 +12,8 @@ from collections.abc import Iterable
 from rcon import Rcon
 
 PLAYER = "Bea"
+# where the protected world spawn sits between scenarios: far from all of their cells
+SPAWN = (0, -57, 200)
 GROUND = -58
 FEET = -57
 HALF = 24
@@ -43,6 +45,16 @@ class World:
         # a full stomach keeps the auto-eat reflex out of scenarios that are not about it
         self.cmd(f"effect give {self.player} saturation 2 20 true")
         self.cmd("kill @e[type=item]")
+        self.unprotect()
+
+    def protect(self, center: Cell) -> None:
+        """Spawn protection (4 blocks) over `center`: the server refuses her there, as it would any player."""
+        x, y, z = center
+        self.cmd(f"setworldspawn {x} {y} {z}")
+
+    def unprotect(self) -> None:
+        x, y, z = SPAWN
+        self.cmd(f"setworldspawn {x} {y} {z}")
 
     def is_block(self, cell: Cell, block: str) -> bool:
         x, y, z = cell

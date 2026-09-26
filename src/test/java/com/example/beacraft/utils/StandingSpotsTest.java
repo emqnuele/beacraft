@@ -100,4 +100,45 @@ class StandingSpotsTest {
                 new BlockPos(2, 1, 0)), java.util.Set.copyOf(spots));
         assertEquals(1.0, spots.get(0).distSqr(new BlockPos(0, 1, 0)), 1e-9);
     }
+
+    @Test
+    @DisplayName("a cell twelve up over flat ground is reached from a pillar beside it, as low as will do")
+    void scaffoldForAHighCell() {
+        FakeWorld world = FakeWorld.flatGroundAt(0);
+        BlockPos cell = new BlockPos(0, 12, 0);
+        StandingSpots.Scaffold s = StandingSpots.scaffold(cell, world, p -> false, p -> false, new BlockPos(5, 1, 0), 16);
+        assertTrue(s != null);
+        assertEquals(1, s.base().getY(), "stands on the ground");
+        assertFalse(s.base().getX() == 0 && s.base().getZ() == 0, "never under the cell");
+        assertTrue(StandingSpots.reachesBox(s.top(), cell, StandingSpots.BOX_REACH));
+        assertFalse(StandingSpots.reachesBox(s.top().below(), cell, StandingSpots.BOX_REACH), "no higher than it needs");
+    }
+
+    @Test
+    @DisplayName("a pillar never stands in the build, and outside its box comes first")
+    void scaffoldKeepsOutOfTheBuild() {
+        FakeWorld world = FakeWorld.flatGroundAt(0);
+        BlockPos cell = new BlockPos(0, 10, 0);
+        java.util.Set<BlockPos> wall = new java.util.HashSet<>();
+        for (int y = 1; y <= 10; y++) {
+            for (int x = -3; x <= 3; x++) {
+                wall.add(new BlockPos(x, y, 0));
+            }
+        }
+        StandingSpots.Scaffold s = StandingSpots.scaffold(cell, world, wall::contains,
+                p -> p.getZ() == 1 || p.getZ() == -1, new BlockPos(0, 1, 5), 16);
+        assertTrue(s != null);
+        for (int k = 0; k <= s.height() + 1; k++) {
+            assertFalse(wall.contains(s.base().above(k)), "the column crosses the build at " + s.base().above(k));
+        }
+        assertEquals(2, Math.abs(s.base().getZ()), "one step back from the wall: its face row is the avoided box");
+    }
+
+    @Test
+    @DisplayName("no ground within reach of a pillar: no scaffold")
+    void noScaffoldOverTheVoid() {
+        FakeWorld world = FakeWorld.empty();
+        assertEquals(null, StandingSpots.scaffold(new BlockPos(0, 10, 0), world, p -> false, p -> false,
+                BlockPos.ZERO, 16));
+    }
 }

@@ -35,7 +35,7 @@ class BlueprintTest {
         try (Stream<Path> s = Files.list(dir)) {
             files = s.filter(p -> p.toString().endsWith(".json")).sorted().toList();
         }
-        assertEquals(14, files.size(), "the copied vectors are all there");
+        assertFalse(files.isEmpty(), "the copied vectors are there");
         return files.stream().map(path -> DynamicTest.dynamicTest(path.getFileName().toString(), () -> {
             JsonObject vector = JsonParser.parseString(Files.readString(path)).getAsJsonObject();
             JsonObject args = vector.getAsJsonObject("args");
@@ -114,30 +114,59 @@ class BlueprintTest {
     }
 
     @Test
-    @DisplayName("clear top-down, then build bottom-up from what holds it up, nearest first")
-    void order() {
-        Blueprint.Result bp = Blueprint.expand(args(
-                "{\"origin\": {\"x\": 0, \"y\": 0, \"z\": 0}, \"palette\": {\"#\": \"stone\", \".\": \"air\"},"
-                        + " \"layers\": [[\"##\"], [\"#.\"], [\"#.\"]]}"));
-        Set<BlockPos> full = Set.of(new BlockPos(1, 2, 0), new BlockPos(1, 1, 0));
-        List<Blueprint.Step> steps = Blueprint.order(bp.cells(), c -> c.getY() < 0 || full.contains(c),
-                new BlockPos(5, 0, 0));
-        assertEquals(new Blueprint.Step("clear", new BlockPos(1, 2, 0)), steps.get(0));
-        assertEquals(new Blueprint.Step("clear", new BlockPos(1, 1, 0)), steps.get(1));
-        List<BlockPos> placed = steps.stream().filter(s -> s.kind().equals("place")).map(Blueprint.Step::cell).toList();
-        assertEquals(new BlockPos(1, 0, 0), placed.get(0), "nearest to (5,0,0) first");
-        for (int i = 1; i < placed.size(); i++) {
-            assertTrue(placed.get(i - 1).getY() <= placed.get(i).getY(), "bottom-up: " + placed);
-        }
+    @DisplayName("the lowest level first, then what is held up, nearest to the last cell placed")
+    void nextCell() {
+        Set<BlockPos> todo = new java.util.HashSet<>(List.of(new BlockPos(0, 1, 0), new BlockPos(5, 0, 0),
+                new BlockPos(1, 0, 0), new BlockPos(9, 0, 0)));
+        Set<BlockPos> held = Set.of(new BlockPos(5, 0, 0), new BlockPos(9, 0, 0), new BlockPos(0, 1, 0));
+        Blueprint.Next next = Blueprint.next(todo, held::contains, new BlockPos(10, 0, 0));
+        assertEquals(new BlockPos(9, 0, 0), next.cell(), "nearest held-up cell of the lowest level");
+        todo.remove(next.cell());
+        assertEquals(new BlockPos(5, 0, 0), Blueprint.next(todo, held::contains, next.cell()).cell());
+        assertEquals(null, Blueprint.next(Set.of(), held::contains, BlockPos.ZERO));
     }
 
     @Test
-    @DisplayName("a floating cell is reported, never placed")
-    void floating() {
-        Blueprint.Result bp = Blueprint.expand(args(
-                "{\"origin\": {\"x\": 0, \"y\": 10, \"z\": 0}, \"ops\": [{\"op\": \"set\", \"at\": [0, 0, 0], \"block\": \"stone\"}]}"));
-        assertEquals(List.of(new Blueprint.Step("no_support", new BlockPos(0, 10, 0))),
-                Blueprint.order(bp.cells(), c -> false, BlockPos.ZERO));
+    @DisplayName("equal distance goes to the lower position, as the placer always did")
+    void nextTies() {
+        List<BlockPos> todo = List.of(new BlockPos(1, 0, 0), new BlockPos(-1, 0, 0));
+        BlockPos want = new BlockPos(1, 0, 0).asLong() < new BlockPos(-1, 0, 0).asLong() ? new BlockPos(1, 0, 0)
+                : new BlockPos(-1, 0, 0);
+        assertEquals(want, Blueprint.next(todo, c -> true, BlockPos.ZERO).cell());
+    }
+
+    @Test
+    @DisplayName("a level with nothing to rest on is handed back whole, never placed")
+    void stranded() {
+        List<BlockPos> todo = List.of(new BlockPos(0, 10, 0), new BlockPos(1, 10, 0), new BlockPos(0, 11, 0));
+        Blueprint.Next next = Blueprint.next(todo, c -> false, BlockPos.ZERO);
+        assertEquals(null, next.cell());
+        assertEquals(Set.of(new BlockPos(0, 10, 0), new BlockPos(1, 10, 0)), Set.copyOf(next.stranded()));
+    }
+
+    @Test
+    @DisplayName("the vectors here are the brain's, byte for byte, when both repositories sit side by side")
+    void vectorsMatchTheBrain() throws IOException, URISyntaxException {
+        Path root = Path.of(System.getProperty("beacraft.root", "."));
+        Path brain = root.resolve(Path.of("..", "projectBEA", "tests", "fixtures", "minecraft_blueprints")).normalize();
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isDirectory(brain), "no projectBEA checkout next to this one");
+        Path here = Path.of(BlueprintTest.class.getResource("/blueprints").toURI());
+        Map<String, String> mine = new java.util.TreeMap<>();
+        Map<String, String> theirs = new java.util.TreeMap<>();
+        try (Stream<Path> s = Files.list(here)) {
+            for (Path p : s.filter(f -> f.toString().endsWith(".json")).toList()) {
+                mine.put(p.getFileName().toString(), Files.readString(p));
+            }
+        }
+        try (Stream<Path> s = Files.list(brain)) {
+            for (Path p : s.filter(f -> f.toString().endsWith(".json")).toList()) {
+                theirs.put(p.getFileName().toString(), Files.readString(p));
+            }
+        }
+        assertEquals(theirs.keySet(), mine.keySet(), "copy tests/fixtures/minecraft_blueprints/ again");
+        for (String name : theirs.keySet()) {
+            assertEquals(theirs.get(name), mine.get(name), name + " differs from the brain's copy");
+        }
     }
 
     @Test

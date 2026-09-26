@@ -37,19 +37,22 @@ public final class Workstation {
 
     /** What she is looking for, how far she looks, and what may be set down when there is none. */
     public enum Kind {
-        CRAFTING_TABLE("crafting table", 16, Blocks.CRAFTING_TABLE, m -> m instanceof CraftingMenu),
-        FURNACE("furnace", 16, Blocks.FURNACE, m -> m instanceof FurnaceMenu),
-        STORAGE("chest or barrel", 32, null, m -> m instanceof ChestMenu);
+        CRAFTING_TABLE("crafting table", 16, Blocks.CRAFTING_TABLE, false, m -> m instanceof CraftingMenu),
+        FURNACE("furnace", 16, Blocks.FURNACE, true, m -> m instanceof FurnaceMenu),
+        STORAGE("chest or barrel", 32, null, true, m -> m instanceof ChestMenu);
 
         final String noun;
         final int radius;
         final Block portable;
+        // found through the chunks' block entity lists instead of reading every block around her
+        final boolean blockEntity;
         final Predicate<AbstractContainerMenu> menu;
 
-        Kind(String noun, int radius, Block portable, Predicate<AbstractContainerMenu> menu) {
+        Kind(String noun, int radius, Block portable, boolean blockEntity, Predicate<AbstractContainerMenu> menu) {
             this.noun = noun;
             this.radius = radius;
             this.portable = portable;
+            this.blockEntity = blockEntity;
             this.menu = menu;
         }
 
@@ -252,13 +255,28 @@ public final class Workstation {
         Vec3 eyes = client.player.getEyePosition();
         int r = kind.radius;
         List<BlockPos> out = new ArrayList<>();
-        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    p.set(c.getX() + dx, c.getY() + dy, c.getZ() + dz);
-                    if (kind.is(client.level.getBlockState(p).getBlock())) {
-                        out.add(p.immutable());
+        if (kind.blockEntity) {
+            // chests, barrels and furnaces keep a block entity: the chunks' lists are a few dozen entries,
+            // where the cube of radius 32 was 274,625 block reads in one tick
+            for (int cx = (c.getX() - r) >> 4; cx <= (c.getX() + r) >> 4; cx++) {
+                for (int cz = (c.getZ() - r) >> 4; cz <= (c.getZ() + r) >> 4; cz++) {
+                    for (BlockPos p : client.level.getChunk(cx, cz).getBlockEntities().keySet()) {
+                        if (Math.abs(p.getX() - c.getX()) <= r && Math.abs(p.getY() - c.getY()) <= r
+                                && Math.abs(p.getZ() - c.getZ()) <= r && kind.is(client.level.getBlockState(p).getBlock())) {
+                            out.add(p.immutable());
+                        }
+                    }
+                }
+            }
+        } else {
+            BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dy = -r; dy <= r; dy++) {
+                    for (int dz = -r; dz <= r; dz++) {
+                        p.set(c.getX() + dx, c.getY() + dy, c.getZ() + dz);
+                        if (kind.is(client.level.getBlockState(p).getBlock())) {
+                            out.add(p.immutable());
+                        }
                     }
                 }
             }

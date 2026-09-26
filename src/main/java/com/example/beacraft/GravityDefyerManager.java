@@ -1,173 +1,69 @@
 package com.example.beacraft;
 
+import com.example.beacraft.skills.ClutchSkill;
+import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.Items;
-import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
-import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.level.ClipContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * Notices a long fall with a water bucket in the hotbar and hands the body to
+ * {@link ClutchSkill}. The clutch used to run here, beside the action manager:
+ * a request could start mid-fall, the hand swap undid what that request had
+ * selected, and a death in the air left it half done for the next life.
+ */
 public class GravityDefyerManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-gravity");
 
-    private enum State {
-        IDLE,
-        ENGAGING,
-        WAITING_FOR_LANDING,
-        RECOVERY
-    }
-
-    private static State currentState = State.IDLE;
-    private static int recoveryTimer = 0;
-    private static double maxFallDist = 0;
-    private static int waterSlot = -1;
-    private static int originalSlot = -1;
+    private static final double TRIGGER_FALL = 3.0;
+    private static final double TRIGGER_HEIGHT = 4.0;
+    private static final double LOOK_DOWN = 5.0;
 
     public static void reset() {
-        currentState = State.IDLE;
-        recoveryTimer = 0;
-        maxFallDist = 0;
-        waterSlot = -1;
-        originalSlot = -1;
+        // nothing is kept between falls: the clutch itself is a skill
     }
 
     public static void tick(Minecraft client) {
-        if (client.player == null || client.level == null)
+        if (client.player == null || client.level == null) {
             return;
-
-        switch (currentState) {
-            case IDLE:
-                checkFall(client);
-                break;
-
-            case ENGAGING:
-                // Just transitioned, logic handled in checkFall's transition or instant
-                // execution.
-                // To be safe, we execute immediately in checkFall or here.
-                // But checkFall happens every tick.
-                // Let's keep logic atomic.
-                break;
-
-            case WAITING_FOR_LANDING:
-                if (client.player.onGround() || client.player.isInWater()) {
-                    LOGGER.info("GravityDefyer: Landed! Waiting to recover water...");
-                    recoveryTimer = 5; // Wait a bit to ensure server registered the placed water and landing
-                    currentState = State.RECOVERY;
-                }
-                break;
-
-            case RECOVERY:
-                if (recoveryTimer > 0) {
-                    recoveryTimer--;
-                } else {
-                    pickupWater(client);
-                }
-                break;
         }
+        if (ActionManager.getCurrentSkill() instanceof ClutchSkill || client.player.fallDistance <= TRIGGER_FALL
+                || client.player.isInWater() || client.player.getAbilities().flying) {
+            return;
+        }
+        int slot = waterBucketSlot(client);
+        if (slot < 0) {
+            return;
+        }
+        Vec3 eyes = client.player.getEyePosition();
+        HitResult hit = client.level.clip(new ClipContext(eyes, eyes.add(0, -LOOK_DOWN, 0),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, client.player));
+        if (hit.getType() != HitResult.Type.BLOCK) {
+            return;
+        }
+        double toGround = client.player.position().y - hit.getLocation().y;
+        if (toGround >= TRIGGER_HEIGHT) {
+            return;
+        }
+        double fall = client.player.fallDistance;
+        LOGGER.warn("GravityDefyer: clutching (fall " + fall + ", ground in " + toGround + ")");
+        JsonObject params = new JsonObject();
+        params.addProperty("slot", slot);
+        params.addProperty("fall", fall);
+        ActionManager.startCriticalReflex("clutch", new ClutchSkill(), params, "clutch: falling",
+                "falling " + com.example.beacraft.utils.Fmt.num(fall) + " blocks: placing water to land in");
     }
 
-    private static void checkFall(Minecraft client) {
-        // 1. Fall Condition
-        if (client.player.fallDistance > 3.0) {
-
-            // 2. Resource Condition (Water Bucket in Hotbar)
-            int slot = findWaterBucketInHotbar(client);
-            if (slot == -1)
-                return;
-
-            // 3. Proximity Condition (Ground detection)
-            // We cast a ray downwards to see if we are about to hit the ground.
-            HitResult hit = raycastDown(client, 5.0); // Check 5 blocks down
-
-            if (hit.getType() == HitResult.Type.BLOCK) {
-                double distToGround = client.player.position().y - hit.getLocation().y;
-
-                // Trigger clutch if close to ground (< 4 blocks) but fast enough
-                if (distToGround < 4.0) {
-                    LOGGER.warn("GravityDefyer: Triggering MLG Clutch! (Fall: " + client.player.fallDistance
-                            + ", DistToGround: " + distToGround + ")");
-
-                    waterSlot = slot;
-                    maxFallDist = client.player.fallDistance;
-                    originalSlot = client.player.getInventory().getSelectedSlot();
-
-                    performClutch(client);
-                }
-            }
-        }
-    }
-
-    private static void performClutch(Minecraft client) {
-        currentState = State.WAITING_FOR_LANDING;
-
-        String interrupted = ActionManager.getCurrentRequestId();
-        ActionManager.interruptAll("clutch: falling");
-
-        // 2. Prepare Match
-        // Force Pitch 90 (Look Down)
-        client.player.setXRot(90.0f);
-
-        // Swap slot
-        if (client.player.getInventory().getSelectedSlot() != waterSlot) {
-            client.player.getInventory().setSelectedSlot(waterSlot);
-            client.getConnection().send(new ServerboundSetCarriedItemPacket(waterSlot));
-        }
-
-        // 3. Place Water
-        // We use interactItem.
-        // Note: interactItem needs to know used hand. Main hand.
-        client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
-        client.player.swing(InteractionHand.MAIN_HAND);
-
-        ActionManager.broadcast(com.example.beacraft.Protocol.reflex("clutch", "started",
-                "falling " + com.example.beacraft.utils.Fmt.num(maxFallDist) + " blocks: placing water to land in",
-                interrupted));
-    }
-
-    private static void pickupWater(Minecraft client) {
-        // We are looking down (hopefully still, or we assume logic holds).
-        // Actually, user might have moved mouse.
-        // We should ensure we look down again?
-        // Let's try to pick up.
-
-        client.player.setXRot(90.0f);
-        client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
-        client.player.swing(InteractionHand.MAIN_HAND);
-
-        LOGGER.info("GravityDefyer: Water recovered.");
-
-        // Restore slot? Or keep bucket?
-        // Let's restore original slot for seamlessness?
-        // User didn't explicitly ask, but it's polite.
-        if (originalSlot != -1 && originalSlot != client.player.getInventory().getSelectedSlot()) {
-            client.player.getInventory().setSelectedSlot(originalSlot);
-            client.getConnection().send(new ServerboundSetCarriedItemPacket(originalSlot));
-        }
-
-        ActionManager.reportReflex("clutch", "landed in the water and picked the bucket back up", null);
-        currentState = State.IDLE;
-    }
-
-    private static int findWaterBucketInHotbar(Minecraft client) {
+    private static int waterBucketSlot(Minecraft client) {
         for (int i = 0; i < 9; i++) {
             if (client.player.getInventory().getItem(i).getItem() == Items.WATER_BUCKET) {
                 return i;
             }
         }
         return -1;
-    }
-
-    private static HitResult raycastDown(Minecraft client, double distance) {
-        Vec3 start = client.player.getEyePosition();
-        Vec3 end = start.add(0, -distance, 0); // Straight down
-        return client.level.clip(new ClipContext(
-                start,
-                end,
-                ClipContext.Block.COLLIDER,
-                ClipContext.Fluid.NONE,
-                client.player));
     }
 }

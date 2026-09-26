@@ -24,9 +24,11 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 
 from rcon import Rcon
+from world import SPAWN
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DIR = ROOT / "run-server"
@@ -37,7 +39,7 @@ PROPERTIES = r"""online-mode=false
 server-port=25565
 server-ip=127.0.0.1
 level-type=minecraft\:flat
-spawn-protection=0
+spawn-protection=4
 difficulty=easy
 gamemode=survival
 spawn-monsters=false
@@ -53,6 +55,10 @@ rcon.port=25575
 rcon.password=beatest
 """
 
+# vanilla only protects the spawn when someone is op (DedicatedServer.isUnderSpawnProtection):
+# an op who never joins, so that Bea, who is not one, is refused like any player would be
+OP = "Marco"
+
 # 26.x renamed the gamerules: the camelCase ones are rejected
 SETUP = [
     "gamerule advance_time false",
@@ -62,7 +68,9 @@ SETUP = [
     "gamerule keep_inventory true",
     "time set noon",
     "weather clear",
-    "setworldspawn 0 -57 0",
+    # spawn protection is on (4 blocks) but away from where the scenarios play; a scenario
+    # that wants the server to refuse her moves the spawn onto its own cells, then back
+    f"setworldspawn {SPAWN[0]} {SPAWN[1]} {SPAWN[2]}",
 ]
 
 
@@ -103,6 +111,16 @@ def configure(fresh: bool) -> None:
         shutil.rmtree(SERVER_DIR / "world", ignore_errors=True)
     (SERVER_DIR / "eula.txt").write_text("eula=true\n", encoding="utf-8")
     (SERVER_DIR / "server.properties").write_text(PROPERTIES, encoding="utf-8")
+    ops = [{"uuid": str(offline_uuid(OP)), "name": OP, "level": 4, "bypassesPlayerLimit": False}]
+    (SERVER_DIR / "ops.json").write_text(json.dumps(ops, indent=2) + "\n", encoding="utf-8")
+
+
+def offline_uuid(name: str) -> uuid.UUID:
+    """The uuid an offline-mode server gives a name: java's UUID.nameUUIDFromBytes("OfflinePlayer:" + name)."""
+    h = bytearray(hashlib.md5(f"OfflinePlayer:{name}".encode()).digest())
+    h[6] = (h[6] & 0x0F) | 0x30
+    h[8] = (h[8] & 0x3F) | 0x80
+    return uuid.UUID(bytes=bytes(h))
 
 
 def set_up_world() -> None:
@@ -119,7 +137,7 @@ def set_up_world() -> None:
     for command in SETUP:
         r.cmd(command)
     r.close()
-    print(">> world configured: flat, no mobs, noon, rcon on 25575", flush=True)
+    print(f">> world configured: flat, no mobs, noon, spawn at {SPAWN}, rcon on 25575", flush=True)
 
 
 def main() -> None:

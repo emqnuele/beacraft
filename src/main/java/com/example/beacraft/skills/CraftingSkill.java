@@ -69,6 +69,8 @@ public class CraftingSkill implements Skill {
     private int made;
     private int emptyBatches;
     private int wait;
+    // recipe clicks still to send for this batch: one a tick, the pace of a hand, never a burst of 64
+    private int clicksLeft;
     private String shortBy = "";
 
     @Override
@@ -184,13 +186,24 @@ public class CraftingSkill implements Skill {
         int left = crafts - done;
         int possible = RecipeCalculator.maxCraftable(requirementsOf(recipe),
                 RecipeCalculator.getAvailableItems(client.player.getInventory()));
-        int batch = Math.min(Math.min(left, possible), MAX_BATCH);
-        if (batch <= 0) {
-            conclude(client, null, null);
-            return;
+        if (clicksLeft == 0) {
+            int batch = Math.min(Math.min(left, possible), MAX_BATCH);
+            if (batch <= 0) {
+                conclude(client, null, null);
+                return;
+            }
+            if (batch == possible) {
+                // everything she can make: one click with "as many as fit" does it
+                client.gameMode.handlePlaceRecipe(menu.containerId, recipe.id(), true);
+                wait = SETTLE_TICKS;
+                state = State.WAIT_FILLED;
+                return;
+            }
+            clicksLeft = batch;
         }
-        for (int i = 0; i < batch; i++) {
-            client.gameMode.handlePlaceRecipe(menu.containerId, recipe.id(), false);
+        client.gameMode.handlePlaceRecipe(menu.containerId, recipe.id(), false);
+        if (--clicksLeft > 0) {
+            return;
         }
         wait = SETTLE_TICKS;
         state = State.WAIT_FILLED;

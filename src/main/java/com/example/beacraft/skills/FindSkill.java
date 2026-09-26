@@ -37,6 +37,8 @@ public class FindSkill implements Skill {
     public static final int MAX_RADIUS = 100;
     private static final int BLOCKS_PER_TICK = 40000;
     private static final int LOCKED_RADIUS = 8;
+    // blocks mined without one more of what she was sent for: they drop something else, or nothing
+    private static final int MAX_MINED_WITHOUT_GAIN = 6;
 
     private enum State { SEARCHING, MINING, FINISHED }
 
@@ -45,6 +47,7 @@ public class FindSkill implements Skill {
     private BlockPos target;
 
     private String query;
+    private java.util.function.Predicate<BlockState> wanted;
     private int currentRadius;
     private int maxRadius = DEFAULT_RADIUS;
     private int targetCount = 7;
@@ -54,6 +57,9 @@ public class FindSkill implements Skill {
     private BlockPos lastMinedPos;
     private int candidates;
     private int blocksMined;
+    private int minedWithoutGain;
+    private int collectedBefore;
+    private java.util.Map<String, Integer> carriedAtStart = java.util.Map.of();
     private final Set<BlockPos> unreachable = new HashSet<>();
     private final List<String> log = new ArrayList<>();
     private long startedAt;
@@ -71,6 +77,9 @@ public class FindSkill implements Skill {
                 : DEFAULT_RADIUS;
         targetCount = params.has("count") ? Math.max(1, params.get("count").getAsInt()) : 7;
         tracker = new InventoryTracker(client, query, targetCount);
+        wanted = SmartBlockMatcher.compile(query);
+        carriedAtStart = client.player != null
+                ? com.example.beacraft.utils.Inventories.counts(client.player.getInventory()) : java.util.Map.of();
         startedAt = System.currentTimeMillis();
         state = State.SEARCHING;
         ActionManager.updatePhase("find_block");
@@ -127,6 +136,12 @@ public class FindSkill implements Skill {
     }
 
     private void startMining(Minecraft client, BlockPos pos) {
+        if (!tracker.hasRoom(client)) {
+            finish("FAILURE_INVENTORY_FULL", "collected " + tracker.getCollectedCount() + "/" + targetCount + " "
+                    + query + " and the inventory is full: nothing more would be picked up. Store or drop something.");
+            return;
+        }
+        collectedBefore = tracker.getCollectedCount();
         target = pos;
         candidates++;
         ActionManager.updatePhase("mine_block");
@@ -162,6 +177,15 @@ public class FindSkill implements Skill {
         } else {
             isLocked = true;
             lastMinedPos = target;
+            minedWithoutGain = tracker.getCollectedCount() > collectedBefore ? 0 : minedWithoutGain + mined;
+            if (minedWithoutGain >= MAX_MINED_WITHOUT_GAIN) {
+                String got = com.example.beacraft.utils.Inventories.describe(com.example.beacraft.utils.Inventories
+                        .gained(carriedAtStart, com.example.beacraft.utils.Inventories.counts(client.player.getInventory())));
+                finish("FAILURE_NO_DROPS", "mined " + minedWithoutGain + " " + query + " in a row without getting any: "
+                        + "they drop something else, or nothing without the right tool (silk touch, shears)"
+                        + (got.isEmpty() ? "; nothing new in the inventory." : "; got " + got + " instead."));
+                return;
+            }
         }
         mineSkill = null;
         target = null;
@@ -224,7 +248,7 @@ public class FindSkill implements Skill {
             return;
         }
         BlockState s = client.level.getBlockState(pos);
-        if (!s.isAir() && SmartBlockMatcher.matches(s, query)) {
+        if (!s.isAir() && wanted.test(s)) {
             hits.add(pos);
         }
     }
@@ -251,6 +275,11 @@ public class FindSkill implements Skill {
             message = "stopped with " + collected + "/" + targetCount + " " + query + " collected.";
         }
         state = State.FINISHED;
+    }
+
+    @Override
+    public boolean holdsHead() {
+        return mineSkill != null && mineSkill.holdsHead();
     }
 
     @Override

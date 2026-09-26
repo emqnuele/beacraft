@@ -76,6 +76,15 @@ public class FollowSkill implements Skill {
             return;
         }
         LOGGER.info("FollowSkill: " + (once ? "going to " : "following ") + describeTarget());
+        if (!once) {
+            message = "following " + describeTarget() + ", a few blocks behind, until told to stop";
+        }
+    }
+
+    /** Following has no end of its own: the request is answered once it is under way. */
+    @Override
+    public boolean answersAtStart() {
+        return !once;
     }
 
     @Override
@@ -88,7 +97,8 @@ public class FollowSkill implements Skill {
             lostTicks++;
             if (lostTicks > LOST_TIMEOUT_TICKS) {
                 stopMoving(client);
-                fail("FAILURE_LOST", "Lost " + describeTarget() + ".");
+                fail("FAILURE_LOST", "lost " + describeTarget() + ": not in sight for " + (LOST_TIMEOUT_TICKS / 20)
+                        + " s.");
             }
             return;
         }

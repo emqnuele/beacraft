@@ -23,13 +23,25 @@ public final class PathFollower {
     }
 
     public static boolean reached(PathNode node, Vec3 feet) {
+        return reached(node, feet, true);
+    }
+
+    /**
+     * @param onGround standing, not in the air: the top of the jump that builds
+     *     a pillar puts the feet in the next block before the block under them is
+     *     placed, and a pillar step counted there was stopped before it was built
+     */
+    public static boolean reached(PathNode node, Vec3 feet, boolean onGround) {
         BlockPos pos = node.pos;
         if (Mth.floor(feet.x) != pos.getX() || Mth.floor(feet.z) != pos.getZ()) {
             return false;
         }
         int feetY = Mth.floor(feet.y);
+        if (node.action == PathNode.ActionType.PILLAR) {
+            return feetY == pos.getY() && onGround; // for a climb the height is the whole move
+        }
         if (isPurelyVertical(node.action)) {
-            return feetY == pos.getY(); // for a climb the height is the whole move
+            return feetY == pos.getY();
         }
         return Math.abs(feetY - pos.getY()) <= 1;
     }
@@ -44,9 +56,13 @@ public final class PathFollower {
      *     not so far that a path doubling back on itself skips its own middle.
      */
     public static int advance(List<PathNode> path, int index, Vec3 feet) {
+        return advance(path, index, feet, true);
+    }
+
+    public static int advance(List<PathNode> path, int index, Vec3 feet, boolean onGround) {
         int furthest = Math.min(path.size() - 1, index + LOOK_AHEAD);
         for (int i = furthest; i >= index; i--) {
-            if (reached(path.get(i), feet)) {
+            if (reached(path.get(i), feet, onGround)) {
                 return i + 1;
             }
         }

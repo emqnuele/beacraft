@@ -1,130 +1,76 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 
-public class SmartBlockMatcher {
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Predicate;
+
+/**
+ * Which blocks a name the agent typed means, as a test on a block state.
+ *
+ * <p>The meaning is worked out once per query ({@link BlockQuery} decides
+ * exact, family or part of a name) and the test that comes out is only a set
+ * lookup or a tag check: a scan asks it up to a hundred thousand times a tick,
+ * and parsing the query and looking it up in the registry every time cost more
+ * than the scan itself.
+ */
+public final class SmartBlockMatcher {
+
+    private SmartBlockMatcher() {
+    }
 
     public static boolean matches(BlockState state, String query) {
-        if (state == null || query == null || query.isEmpty())
-            return false;
+        return state != null && compile(query).test(state);
+    }
 
-        String lowerQuery = BlockQuery.normalize(query);
-        Block block = state.getBlock();
-        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
-
-        Identifier asked = Identifier.tryParse(lowerQuery);
-        switch (BlockQuery.mode(lowerQuery, asked != null && BuiltInRegistries.BLOCK.containsKey(asked))) {
+    /** The test for one query; build it once and ask it as often as needed. */
+    public static Predicate<BlockState> compile(String query) {
+        if (query == null || query.isBlank()) {
+            return s -> false;
+        }
+        String q = BlockQuery.normalize(query);
+        Identifier asked = Identifier.tryParse(q);
+        switch (BlockQuery.mode(q, asked != null && BuiltInRegistries.BLOCK.containsKey(asked))) {
             case EXACT:
-                return BlockQuery.exact(id.getPath(), lowerQuery);
+                return blocksWhere(path -> BlockQuery.exact(path, q));
             case PARTIAL:
-                return id.getPath().contains(lowerQuery);
+                return blocksWhere(path -> path.contains(q));
             default:
-                break; // a family word: the groups below
+                return family(q);
         }
+    }
 
-        // 2. Semantic Tag Matching
-        if (lowerQuery.contains("wood") || lowerQuery.contains("log")) {
-            if (state.is(BlockTags.LOGS))
-                return true;
-        }
-
-        if (lowerQuery.contains("leaves")) {
-            if (state.is(BlockTags.LEAVES))
-                return true;
-        }
-
-        if (lowerQuery.contains("stone") || lowerQuery.contains("cobble")) {
-            // stone as a material: what mines into cobblestone-like blocks, never an ore
-            return state.is(BlockTags.BASE_STONE_OVERWORLD) || id.getPath().equals("cobblestone");
-        }
-
-        if (lowerQuery.contains("ore")) {
-            if (state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE) ||
-                    state.is(BlockTags.IRON_ORES) ||
-                    state.is(BlockTags.GOLD_ORES) ||
-                    state.is(Blocks.DIAMOND_ORE) || state.is(Blocks.DEEPSLATE_DIAMOND_ORE) ||
-                    state.is(Blocks.LAPIS_ORE) || state.is(Blocks.DEEPSLATE_LAPIS_ORE) ||
-                    state.is(Blocks.REDSTONE_ORE) || state.is(Blocks.DEEPSLATE_REDSTONE_ORE) ||
-                    state.is(Blocks.EMERALD_ORE) || state.is(Blocks.DEEPSLATE_EMERALD_ORE) ||
-                    state.is(BlockTags.COPPER_ORES)) {
-                return true;
+    private static Predicate<BlockState> blocksWhere(Predicate<String> path) {
+        Set<Block> blocks = new HashSet<>();
+        for (Block b : BuiltInRegistries.BLOCK) {
+            if (path.test(BuiltInRegistries.BLOCK.getKey(b).getPath())) {
+                blocks.add(b);
             }
-            if (id.getPath().contains("_ore"))
-                return true;
         }
-
-        if (lowerQuery.contains("dirt") || lowerQuery.contains("grass")) {
-            return state.is(BlockTags.DIRT) || id.getPath().contains("grass");
-        }
-
-        if (lowerQuery.contains("plank")) {
-            return state.is(BlockTags.PLANKS);
-        }
-
-        if (lowerQuery.contains("wool")) {
-            return state.is(BlockTags.WOOL);
-        }
-
-        return false;
-
+        return s -> blocks.contains(s.getBlock());
     }
 
-    public static boolean countsAs(String itemId, String query) {
-        if (itemId == null || query == null)
-            return false;
-
-        String lowerQuery = query.toLowerCase().replace(" ", "_");
-        String lowerId = itemId.toLowerCase();
-
-        // 1. Direct Containment (Fast Path)
-        if (lowerId.contains(lowerQuery))
-            return true;
-
-        // 2. Base Name Extraction
-        String queryBase = getBaseName(lowerQuery);
-        String itemBase = getBaseName(lowerId);
-
-        // 3. Compare Bases
-        if (itemBase.equals(queryBase) || itemBase.contains(queryBase))
-            return true;
-
-        // 4. Specific Aliases
-        if (queryBase.equals("wood")
-                && (lowerId.endsWith("_log") || lowerId.endsWith("_wood") || lowerId.equals("log")))
-            return true;
-        if (queryBase.equals("stone") && (lowerId.contains("cobble") || lowerId.contains("stone")))
-            return true;
-        if (queryBase.equals("ore") && (lowerId.endsWith("raw") || lowerId.endsWith("ingot")
-                || lowerId.contains("diamond") || lowerId.contains("coal") || lowerId.contains("iron")
-                || lowerId.contains("gold") || lowerId.contains("copper")))
-            return true;
-
-        return false;
-    }
-
-    private static String getBaseName(String s) {
-        // Strip common prefixes
-        s = s.replace("deepslate_", "");
-        s = s.replace("raw_", "");
-        s = s.replace("stripped_", "");
-
-        // Strip common suffixes
-        if (s.endsWith("_ore"))
-            s = s.substring(0, s.length() - 4);
-        else if (s.endsWith("_block"))
-            s = s.substring(0, s.length() - 6);
-        else if (s.endsWith("_log"))
-            s = s.substring(0, s.length() - 4);
-        else if (s.endsWith("_planks"))
-            s = s.substring(0, s.length() - 7);
-        else if (s.endsWith("_wood"))
-            s = s.substring(0, s.length() - 5);
-
-        return s;
+    // one of BlockQuery.FAMILIES: a group of blocks, mostly by tag
+    private static Predicate<BlockState> family(String q) {
+        return switch (q) {
+            case "log", "logs", "wood" -> s -> s.is(BlockTags.LOGS);
+            case "leaves" -> s -> s.is(BlockTags.LEAVES);
+            // stone as a material: what mines into cobblestone-like blocks, never an ore
+            case "stone", "cobble" -> s -> s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(Blocks.COBBLESTONE);
+            case "ore", "ores" -> blocksWhere(path -> path.contains("_ore"));
+            case "dirt", "grass" -> {
+                Predicate<BlockState> grass = blocksWhere(path -> path.contains("grass"));
+                yield s -> s.is(BlockTags.DIRT) || grass.test(s);
+            }
+            case "plank", "planks" -> s -> s.is(BlockTags.PLANKS);
+            case "wool" -> s -> s.is(BlockTags.WOOL);
+            default -> s -> false;
+        };
     }
 }

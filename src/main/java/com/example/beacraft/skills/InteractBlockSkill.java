@@ -36,6 +36,8 @@ public class InteractBlockSkill implements Skill {
     private static final int MAX_WALKS = 3;
     // ticks for the server to answer the click with a new block state or a screen
     private static final int SETTLE_TICKS = 10;
+    // past this with the click still unanswered, the change is not known
+    private static final int ANSWER_TICKS = 40;
 
     private enum State { APPROACH, WALKING, CLICK, WAIT, FINISHED }
 
@@ -45,6 +47,7 @@ public class InteractBlockSkill implements Skill {
     private MoveSkill move;
     private int walks;
     private int timer;
+    private int waited;
     private final Set<BlockPos> tried = new HashSet<>();
     private String result = "SUCCESS";
     private String message = "";
@@ -138,6 +141,10 @@ public class InteractBlockSkill implements Skill {
 
     private void waitForIt(Minecraft client) {
         if (--timer > 0) {
+            return;
+        }
+        // a door swings on the client at once; only the server's answer says it stayed open
+        if (!com.example.beacraft.utils.ServerTruth.settled(client.level, target) && ++waited < ANSWER_TICKS) {
             return;
         }
         String name = Hands.id(before);

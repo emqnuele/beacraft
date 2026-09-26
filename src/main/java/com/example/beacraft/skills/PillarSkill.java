@@ -44,6 +44,11 @@ public class PillarSkill implements Skill {
     private MineSkill mineSkill;
     private int waitTicks = 0;
     private int startYInt = -1;
+    // jumping and clicking without rising this long: nothing to place on, or something overhead
+    private static final int STALL_TICKS = 60;
+    private int stalled = 0;
+    private int selectTries = 0;
+    private String message = "";
 
     @Override
     public void start(JsonObject params, Minecraft client) {
@@ -114,9 +119,21 @@ public class PillarSkill implements Skill {
                 if (!hasBlocks) {
                     LOGGER.warn("No building blocks found!");
                     result = "FAILURE_NO_BLOCKS";
+                    message = "nothing to stand on: no building blocks after " + builtHeight + " of " + targetHeight;
                     stop(client);
                     return;
                 }
+                if (!isValidBuildingBlock(client.player.getMainHandItem())) {
+                    if (++selectTries > 5) {
+                        result = "FAILURE_NO_BLOCKS";
+                        message = "could not get a block to stand on into her hand";
+                        stop(client);
+                        return;
+                    }
+                    waitTicks = 2; // swapped in from the main inventory: a tick or two to land in the hand
+                    return;
+                }
+                selectTries = 0;
                 client.player.setXRot(90); // Look Down
 
                 BlockPos headPos = client.player.blockPosition().above(2);
@@ -157,6 +174,12 @@ public class PillarSkill implements Skill {
 
             case BUILDING:
                 // Continuous Jump & Place Strategy
+                if (++stalled > STALL_TICKS) {
+                    result = "FAILURE_STUCK";
+                    message = "stopped rising after " + builtHeight + " of " + targetHeight + " blocks";
+                    stop(client);
+                    return;
+                }
 
                 // 1. Jump
                 client.options.keyJump.setDown(true);
@@ -182,6 +205,7 @@ public class PillarSkill implements Skill {
                 if (currentY > expectedY) {
                     // We moved up one block!
                     builtHeight++;
+                    stalled = 0;
                     client.options.keyJump.setDown(false);
                     state = State.ALIGN; // Stabilize on new block
                     // waitTicks = 5; // Let physics settle
@@ -190,37 +214,38 @@ public class PillarSkill implements Skill {
         }
     }
 
+    /** A block to stand on in her hand, taken from anywhere in her inventory: the one asked for first. */
     private boolean selectBlock(Minecraft client) {
         if (client.player == null)
             return false;
-
-        // Priority 1: User specified block
+        var inv = client.player.getInventory();
+        int found = -1;
         if (blockName != null && !blockName.isEmpty()) {
-            for (int i = 0; i < 9; i++) {
-                ItemStack stack = client.player.getInventory().getItem(i);
-                if (isValidBuildingBlock(stack)) {
-                    String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-                    if (com.example.beacraft.utils.ItemQuery.matches(id, blockName)) {
-                        client.player.getInventory().setSelectedSlot(i);
-                        return true;
-                    }
+            for (int i = 0; i < com.example.beacraft.utils.Hands.SLOTS && found < 0; i++) {
+                ItemStack stack = inv.getItem(i);
+                if (isValidBuildingBlock(stack) && com.example.beacraft.utils.ItemQuery.matches(
+                        BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), blockName)) {
+                    found = i;
                 }
             }
         }
-
-        // Fallback: First valid building block
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = client.player.getInventory().getItem(i);
-            if (isValidBuildingBlock(stack)) {
-                client.player.getInventory().setSelectedSlot(i);
-                return true;
+        for (int i = 0; i < com.example.beacraft.utils.Hands.SLOTS && found < 0; i++) {
+            if (isValidBuildingBlock(inv.getItem(i))) {
+                found = i;
             }
         }
-        return false;
+        if (found < 0) {
+            return false;
+        }
+        com.example.beacraft.utils.Hands.hold(client, found);
+        return true;
     }
 
     private boolean isValidBuildingBlock(ItemStack stack) {
-        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem)) {
+        // a full block that stays put: a slab or a pane is no floor, sand or gravel falls away
+        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem bi)
+                || !bi.getBlock().defaultBlockState().canOcclude()
+                || bi.getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
             return false;
         }
         String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
@@ -251,8 +276,11 @@ public class PillarSkill implements Skill {
     }
 
     private void finished() {
+        if (message.isEmpty()) {
+            message = "rose " + builtHeight + " of " + targetHeight + " blocks";
+        }
         state = State.FINISHED;
-        LOGGER.info("Pillar action finished.");
+        LOGGER.info("Pillar action finished: " + message);
     }
 
     @Override
@@ -279,7 +307,7 @@ public class PillarSkill implements Skill {
         JsonObject json = new JsonObject();
         json.addProperty("target_height", targetHeight);
         json.addProperty("built_height", builtHeight);
-        json.addProperty("message", "Pillar action finished");
+        json.addProperty("message", message);
         return json;
     }
 }

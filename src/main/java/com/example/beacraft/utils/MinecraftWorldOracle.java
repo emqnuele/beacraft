@@ -30,8 +30,9 @@ public final class MinecraftWorldOracle implements WorldOracle {
     private final Level world;
     private final Player player;
 
-    // the protected blocks, resolved once per world: tags only exist once the server has sent them
-    private static Level resolvedFor;
+    // the protected blocks, resolved once per world: tags only exist once the server has sent them.
+    // weak: a world left behind on disconnect must not be kept alive by this
+    private static java.lang.ref.WeakReference<Level> resolvedFor = new java.lang.ref.WeakReference<>(null);
     private static Set<Block> resolved = Set.of();
 
     public MinecraftWorldOracle(Minecraft client) {
@@ -108,7 +109,7 @@ public final class MinecraftWorldOracle implements WorldOracle {
 
     /** Every block the configured list protects, in this world. */
     public static synchronized Set<Block> protectedSet(Level level) {
-        if (level != resolvedFor) {
+        if (level != resolvedFor.get()) {
             ProtectedBlocks rules = new ProtectedBlocks(BeaCraftConfig.current().protectedBlocks());
             Set<Block> out = new HashSet<>();
             for (Block b : BuiltInRegistries.BLOCK) {
@@ -119,8 +120,14 @@ public final class MinecraftWorldOracle implements WorldOracle {
                 }
             }
             resolved = Set.copyOf(out);
-            resolvedFor = level;
+            resolvedFor = new java.lang.ref.WeakReference<>(level);
         }
         return resolved;
+    }
+
+    /** Forget the world the set was resolved for: the agent left, the next world resolves its own. */
+    public static synchronized void forget() {
+        resolvedFor = new java.lang.ref.WeakReference<>(null);
+        resolved = Set.of();
     }
 }

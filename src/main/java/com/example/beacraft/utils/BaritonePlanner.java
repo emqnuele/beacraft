@@ -58,6 +58,10 @@ public final class BaritonePlanner implements PathPlanner {
 
     private final IBaritone baritone;
     private final Mode mode;
+    private final boolean debugRendering;
+    // Baritone's settings are global and a person may use it by hand on this client: ours only
+    // hold while one of our routes is being planned or walked, then each goes back to what it was
+    private final java.util.Map<Settings.Setting<?>, Object> saved = new java.util.LinkedHashMap<>();
 
     private Goal goal;
     private PathResult finished;
@@ -66,8 +70,8 @@ public final class BaritonePlanner implements PathPlanner {
 
     public BaritonePlanner(Mode mode, boolean debugRendering) {
         this.mode = mode;
+        this.debugRendering = debugRendering;
         this.baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        configure(BaritoneAPI.getSettings(), mode, debugRendering);
         baritone.getPathingControlManager().registerProcess(new PlanOnlyProcess());
     }
 
@@ -76,27 +80,46 @@ public final class BaritonePlanner implements PathPlanner {
      * the movement types are off because BeaCraft's skills cannot perform them,
      * and a path that assumes a parkour jump is a path that walks Bea off a ledge.
      */
-    private static void configure(Settings settings, Mode mode, boolean debugRendering) {
-        settings.renderPath.value = debugRendering;
-        settings.renderPathAsLine.value = debugRendering;
-        settings.renderGoal.value = debugRendering;
-        settings.renderGoalAnimated.value = debugRendering;
-        settings.renderSelectionBoxes.value = debugRendering;
-        settings.renderSelection.value = debugRendering;
-        settings.chatDebug.value = false;
+    private void configure(Settings settings, PathOptions options) {
+        set(settings.renderPath, debugRendering);
+        set(settings.renderPathAsLine, debugRendering);
+        set(settings.renderGoal, debugRendering);
+        set(settings.renderGoalAnimated, debugRendering);
+        set(settings.renderSelectionBoxes, debugRendering);
+        set(settings.renderSelection, debugRendering);
+        set(settings.chatDebug, false);
 
         // the clever moves are only safe when Baritone is the one performing them
         boolean itWalks = mode == Mode.FULL;
-        settings.allowParkour.value = itWalks;
-        settings.allowParkourAscend.value = itWalks;
-        settings.allowParkourPlace.value = itWalks;
-        settings.allowDiagonalAscend.value = itWalks;
-        settings.allowDiagonalDescend.value = itWalks;
+        set(settings.allowParkour, itWalks);
+        set(settings.allowParkourAscend, itWalks);
+        set(settings.allowParkourPlace, itWalks);
+        set(settings.allowDiagonalAscend, itWalks);
+        set(settings.allowDiagonalDescend, itWalks);
 
         // its own look-noise would fight the one that makes Bea look human
-        settings.randomLooking.value = 0.0d;
-        settings.randomLooking113.value = 0.0d;
-        settings.freeLook.value = true;
+        set(settings.randomLooking, 0.0d);
+        set(settings.randomLooking113, 0.0d);
+        set(settings.freeLook, true);
+
+        set(settings.allowBreak, options.allowMining());
+        set(settings.allowPlace, options.allowBridging() || options.allowPillaring());
+        // the same blocks her own paths never break: doors, chests, beds, glass...
+        Minecraft client = Minecraft.getInstance();
+        if (client.level != null) {
+            set(settings.blocksToDisallowBreaking, new ArrayList<>(MinecraftWorldOracle.protectedSet(client.level)));
+        }
+    }
+
+    private <T> void set(Settings.Setting<T> setting, T value) {
+        saved.putIfAbsent(setting, setting.value);
+        setting.value = value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void restore() {
+        saved.forEach((setting, value) -> ((Settings.Setting<Object>) setting).value = value);
+        saved.clear();
     }
 
     @Override
@@ -111,14 +134,7 @@ public final class BaritonePlanner implements PathPlanner {
 
     @Override
     public void request(BlockPos from, BlockPos to, double range, PathOptions options) {
-        Settings settings = BaritoneAPI.getSettings();
-        settings.allowBreak.value = options.allowMining();
-        settings.allowPlace.value = options.allowBridging() || options.allowPillaring();
-        // the same blocks her own paths never break: doors, chests, beds, glass...
-        Minecraft client = Minecraft.getInstance();
-        if (client.level != null) {
-            settings.blocksToDisallowBreaking.value = new ArrayList<>(MinecraftWorldOracle.protectedSet(client.level));
-        }
+        configure(BaritoneAPI.getSettings(), options);
 
         this.finished = null;
         this.calculationFailed = false;
@@ -150,7 +166,7 @@ public final class BaritonePlanner implements PathPlanner {
         }
 
         if (calculationFailed) {
-            goal = null;
+            cancel();
             return new PathResult(PathResult.Status.FAILED, List.of(), 0);
         }
 
@@ -178,6 +194,7 @@ public final class BaritonePlanner implements PathPlanner {
         goal = null;
         finished = null;
         baritone.getPathingBehavior().cancelEverything();
+        restore();
     }
 
     /**

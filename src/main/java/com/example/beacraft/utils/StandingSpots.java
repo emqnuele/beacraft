@@ -138,6 +138,78 @@ public final class StandingSpots {
         return out;
     }
 
+    /** A pillar to climb: stand in {@code base}, tower up {@code height} blocks, reach from the top. */
+    public record Scaffold(BlockPos base, int height) {
+        public BlockPos top() {
+            return base.above(height);
+        }
+    }
+
+    /**
+     * Where to pillar up to place a cell nothing on the ground reaches: a
+     * column beside it (never under it), standing on the first ground going
+     * down, as low as reaches, with the whole column and her body at the top
+     * clear of the build ({@code blocked}). Outside {@code avoid} first, then
+     * the lowest pillar, then the one nearest {@code from}.
+     *
+     * @return null when there is no such column within two blocks of the cell
+     */
+    public static Scaffold scaffold(BlockPos cell, WorldOracle world, java.util.function.Predicate<BlockPos> blocked,
+            java.util.function.Predicate<BlockPos> avoid, BlockPos from, int maxHeight) {
+        List<Scaffold> options = new ArrayList<>();
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                BlockPos base = groundBelow(cell.offset(dx, -1, dz), world, maxHeight + 1);
+                if (base == null) {
+                    continue;
+                }
+                for (int h = 1; h <= maxHeight; h++) {
+                    if (!columnClear(base, h, world, blocked)) {
+                        break;
+                    }
+                    if (reachesBox(base.above(h), cell, BOX_REACH)) {
+                        options.add(new Scaffold(base, h));
+                        break;
+                    }
+                }
+            }
+        }
+        options.sort(Comparator.comparing((Scaffold s) -> avoid.test(s.base()) || avoid.test(s.top()))
+                .thenComparingInt(Scaffold::height)
+                .thenComparingDouble(s -> s.base().distSqr(from))
+                .thenComparing(s -> s.base().asLong()));
+        return options.isEmpty() ? null : options.get(0);
+    }
+
+    // the first cell going down from here that a body can stand in
+    private static BlockPos groundBelow(BlockPos start, WorldOracle world, int depth) {
+        for (int k = 0; k <= depth; k++) {
+            BlockPos feet = start.below(k);
+            if (!world.isPassable(feet)) {
+                return null; // solid before any ground: the column is inside something
+            }
+            if (standable(feet, world)) {
+                return feet;
+            }
+        }
+        return null;
+    }
+
+    // the pillar's blocks and her body on top of them, all open and none of them a cell of the build
+    private static boolean columnClear(BlockPos base, int height, WorldOracle world,
+            java.util.function.Predicate<BlockPos> blocked) {
+        for (int k = 0; k <= height + 1; k++) {
+            BlockPos p = base.above(k);
+            if (!world.isPassable(p) || world.isHazard(p) || blocked.test(p)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** A block with open air (or water) on at least one side: one she can get at without digging. */
     public static boolean exposed(BlockPos pos, WorldOracle world) {
         return world.isPassable(pos.above()) || world.isPassable(pos.below())

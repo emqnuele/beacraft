@@ -28,6 +28,10 @@ import java.util.function.Predicate;
 public final class Blueprint {
 
     public static final int MAX_CELLS = 2000;
+    // blocks from one end of a build to the other, along any axis: more is coordinates
+    // given as absolute where they were meant relative to the origin
+    public static final int MAX_SPAN = 256;
+    private static final java.util.regex.Pattern INTEGER = java.util.regex.Pattern.compile("[+-]?[0-9]+");
 
     private static final Set<String> KEYS = Set.of("origin", "rotation", "palette", "layers", "ops", "clear", "dry_run");
     private static final Set<String> OPS = new TreeSet<>(List.of("fill", "walls", "set", "roof"));
@@ -54,6 +58,10 @@ public final class Blueprint {
     public record Result(Map<BlockPos, String> cells, Map<String, Integer> items) {
     }
 
+    /**
+     * The cells a build asks for. Every malformed argument is a BlueprintException
+     * whose text is the one the brain's blueprint.py gives for it.
+     */
     public static Result expand(JsonObject args) {
         for (String key : new TreeSet<>(args.keySet())) {
             if (!KEYS.contains(key)) {
@@ -64,16 +72,16 @@ public final class Blueprint {
         int oy;
         int oz;
         try {
-            JsonObject origin = args.getAsJsonObject("origin");
-            ox = origin.get("x").getAsInt();
-            oy = origin.get("y").getAsInt();
-            oz = origin.get("z").getAsInt();
+            JsonObject origin = args.get("origin").getAsJsonObject();
+            ox = integer(origin.get("x"));
+            oy = integer(origin.get("y"));
+            oz = integer(origin.get("z"));
         } catch (RuntimeException e) {
             throw new BlueprintException("origin needs x, y and z");
         }
         int rotation;
         try {
-            rotation = has(args, "rotation") ? args.get("rotation").getAsInt() : 0;
+            rotation = has(args, "rotation") ? integer(args.get("rotation")) : 0;
         } catch (RuntimeException e) {
             rotation = -1;
         }
@@ -84,16 +92,32 @@ public final class Blueprint {
         Map<BlockPos, String> relative = new LinkedHashMap<>();
         Map<String, String> palette = new LinkedHashMap<>();
         if (has(args, "palette")) {
+            if (!args.get("palette").isJsonObject()) {
+                throw new BlueprintException("palette must map one character to a block, like {\"#\": \"cobblestone\"}");
+            }
             for (Map.Entry<String, JsonElement> e : args.getAsJsonObject("palette").entrySet()) {
-                palette.put(e.getKey(), name(e.getValue()));
+                if (e.getKey().codePointCount(0, e.getKey().length()) != 1) {
+                    throw new BlueprintException("palette key '" + e.getKey() + "' must be one character");
+                }
+                palette.put(e.getKey(), block(e.getValue(), "palette['" + e.getKey() + "']"));
             }
         }
         if (has(args, "layers")) {
+            if (!args.get("layers").isJsonArray()) {
+                throw new BlueprintException("layers must be a list of layers, each a list of rows (strings)");
+            }
             JsonArray layers = args.getAsJsonArray("layers");
             for (int y = 0; y < layers.size(); y++) {
+                if (!layers.get(y).isJsonArray()) {
+                    throw new BlueprintException("layers[" + y + "] must be a list of rows (strings)");
+                }
                 JsonArray layer = layers.get(y).getAsJsonArray();
                 for (int z = 0; z < layer.size(); z++) {
-                    int[] chars = layer.get(z).getAsString().codePoints().toArray();
+                    JsonElement row = layer.get(z);
+                    if (!row.isJsonPrimitive() || !row.getAsJsonPrimitive().isString()) {
+                        throw new BlueprintException("layers[" + y + "][" + z + "] must be a string");
+                    }
+                    int[] chars = row.getAsString().codePoints().toArray();
                     for (int x = 0; x < chars.length; x++) {
                         String ch = new String(Character.toChars(chars[x]));
                         if (ch.equals(" ")) {
@@ -109,8 +133,14 @@ public final class Blueprint {
             }
         }
         if (has(args, "ops")) {
+            if (!args.get("ops").isJsonArray()) {
+                throw new BlueprintException("ops must be a list of objects");
+            }
             JsonArray ops = args.getAsJsonArray("ops");
             for (int i = 0; i < ops.size(); i++) {
+                if (!ops.get(i).isJsonObject()) {
+                    throw new BlueprintException("ops[" + i + "] must be an object");
+                }
                 op(ops.get(i).getAsJsonObject(), i, relative);
             }
         }
@@ -120,6 +150,7 @@ public final class Blueprint {
         if (relative.isEmpty()) {
             throw new BlueprintException("nothing to build: give layers or ops");
         }
+        checkSpan(relative.keySet());
 
         Map<BlockPos, String> cells = new LinkedHashMap<>();
         for (Map.Entry<BlockPos, String> e : relative.entrySet()) {
@@ -129,36 +160,54 @@ public final class Blueprint {
         return new Result(cells, itemsNeeded(cells));
     }
 
+    /** At most MAX_SPAN blocks along each axis: past that, some coordinate was absolute instead of relative. */
+    static void checkSpan(java.util.Collection<BlockPos> cells) {
+        String[] names = { "x", "y", "z" };
+        for (int axis = 0; axis < 3; axis++) {
+            int low = Integer.MAX_VALUE;
+            int high = Integer.MIN_VALUE;
+            for (BlockPos p : cells) {
+                int v = axis == 0 ? p.getX() : axis == 1 ? p.getY() : p.getZ();
+                low = Math.min(low, v);
+                high = Math.max(high, v);
+            }
+            long span = (long) high - low + 1;
+            if (span > MAX_SPAN) {
+                throw new BlueprintException("the build spans " + span + " blocks along " + names[axis] + " (from " + low
+                        + " to " + high + "); the most is " + MAX_SPAN
+                        + ": are some coordinates absolute where they should be relative to the origin?");
+            }
+        }
+    }
+
     private static boolean has(JsonObject o, String key) {
         return o.has(key) && !o.get(key).isJsonNull();
     }
 
     private static void op(JsonObject op, int i, Map<BlockPos, String> out) {
-        String kind = has(op, "op") ? op.get("op").getAsString() : "";
+        JsonElement raw = op.get("op");
+        String kind = raw != null && raw.isJsonPrimitive() && raw.getAsJsonPrimitive().isString() ? raw.getAsString() : "";
         if (!OPS.contains(kind)) {
             throw new BlueprintException("ops[" + i + "]: op must be one of ['fill', 'roof', 'set', 'walls']");
         }
-        String block = name(op.get("block"));
-        if (block.isEmpty()) {
-            throw new BlueprintException("ops[" + i + "]: missing block");
-        }
+        String block = block(op.get("block"), "ops[" + i + "]");
         if (kind.equals("set")) {
             out.put(vec(op, "at", i), block);
             return;
         }
         BlockPos a = vec(op, "from", i);
         BlockPos b = vec(op, "to", i);
+        boolean hollow = flag(op.get("hollow"), "ops[" + i + "]: hollow");
         int x0 = Math.min(a.getX(), b.getX());
         int x1 = Math.max(a.getX(), b.getX());
         int y0 = Math.min(a.getY(), b.getY());
         int y1 = Math.max(a.getY(), b.getY());
         int z0 = Math.min(a.getZ(), b.getZ());
         int z1 = Math.max(a.getZ(), b.getZ());
-        long volume = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+        long volume = ((long) x1 - x0 + 1) * ((long) y1 - y0 + 1) * ((long) z1 - z0 + 1);
         if (volume > MAX_CELLS) {
             throw new BlueprintException("ops[" + i + "] covers more than " + MAX_CELLS + " cells");
         }
-        boolean hollow = has(op, "hollow") && truthy(op.get("hollow"));
         for (int y = y0; y <= y1; y++) {
             for (int z = z0; z <= z1; z++) {
                 for (int x = x0; x <= x1; x++) {
@@ -177,30 +226,69 @@ public final class Blueprint {
         }
     }
 
-    private static boolean truthy(JsonElement e) {
-        if (!e.isJsonPrimitive()) {
-            return true;
+    /** true/false, 0/1 or "true"/"false"; anything else is a mistake worth saying. */
+    private static boolean flag(JsonElement e, String where) {
+        if (e == null || e.isJsonNull()) {
+            return false;
+        }
+        if (e.isJsonPrimitive()) {
+            var p = e.getAsJsonPrimitive();
+            if (p.isBoolean()) {
+                return p.getAsBoolean();
+            }
+            if (p.isNumber()) {
+                return new java.math.BigDecimal(p.getAsString()).signum() != 0;
+            }
+            String text = p.getAsString().strip().toLowerCase(java.util.Locale.ROOT);
+            if (text.equals("true") || text.equals("false")) {
+                return text.equals("true");
+            }
+        }
+        throw new BlueprintException(where + " must be true or false");
+    }
+
+    /** A whole number as JSON gives it: 5, 5.0 (cut to 5) or "5"; never true, never out of an int. */
+    static int integer(JsonElement e) {
+        if (e == null || !e.isJsonPrimitive() || e.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("not a number: " + e);
         }
         var p = e.getAsJsonPrimitive();
-        if (p.isBoolean()) {
-            return p.getAsBoolean();
+        String text = p.getAsString();
+        if (!p.isNumber() && !INTEGER.matcher(text).matches()) {
+            throw new IllegalArgumentException("not a number: " + text);
         }
-        if (p.isNumber()) {
-            return p.getAsDouble() != 0;
+        java.math.BigInteger n = new java.math.BigDecimal(text).toBigInteger();
+        if (n.bitLength() > 31) {
+            throw new IllegalArgumentException("out of range: " + text);
         }
-        return !p.getAsString().isEmpty();
+        return n.intValue();
     }
 
     private static BlockPos vec(JsonObject op, String key, int i) {
         try {
-            JsonArray v = op.getAsJsonArray(key);
+            JsonArray v = op.get(key).getAsJsonArray();
             if (v.size() != 3) {
                 throw new IllegalStateException();
             }
-            return new BlockPos(v.get(0).getAsInt(), v.get(1).getAsInt(), v.get(2).getAsInt());
+            return new BlockPos(integer(v.get(0)), integer(v.get(1)), integer(v.get(2)));
         } catch (RuntimeException e) {
             throw new BlueprintException("ops[" + i + "]: " + key + " must be [x, y, z]");
         }
+    }
+
+    private static String block(JsonElement e, String where) {
+        if (e == null || e.isJsonNull() || e.isJsonPrimitive() && e.getAsJsonPrimitive().isString()
+                && e.getAsString().isEmpty()) {
+            throw new BlueprintException(where + ": missing block");
+        }
+        if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isString()) {
+            throw new BlueprintException(where + ": a block is a name like 'cobblestone'");
+        }
+        String name = name(e);
+        if (name.isEmpty()) {
+            throw new BlueprintException(where + ": missing block");
+        }
+        return name;
     }
 
     private static String name(JsonElement e) {
@@ -342,82 +430,39 @@ public final class Blueprint {
         };
     }
 
-    /** One step of the work: break what is in the way, place a block, or give up on a floating one. */
-    public record Step(String kind, BlockPos cell) {
+    /**
+     * What to place next: a cell to place, or the cells of the lowest level that
+     * nothing holds up and never will (the caller gives up on those and asks again).
+     */
+    public record Next(BlockPos cell, List<BlockPos> stranded) {
     }
 
     /**
-     * The order the body works in: clear top-down, then place bottom-up,
-     * supported first, nearest first. {@code isSolid} answers for the world as it
-     * is now. The same walk as the brain's {@code order()}.
+     * The order the body builds in: the lowest level first; within it a cell
+     * something already holds up, nearest to the last one placed (ties by
+     * position). A level where nothing is held up is handed back whole as
+     * stranded, since nothing below it is left to hold it.
+     *
+     * @return null when nothing is left to place
      */
-    public static List<Step> order(Map<BlockPos, String> cells, Predicate<BlockPos> isSolid, BlockPos start) {
-        Set<BlockPos> solid = new HashSet<>();
-        for (BlockPos c : cells.keySet()) {
-            if (isSolid.test(c)) {
-                solid.add(c);
-            }
+    public static Next next(java.util.Collection<BlockPos> todo, Predicate<BlockPos> supported, BlockPos last) {
+        if (todo.isEmpty()) {
+            return null;
         }
-        List<BlockPos> clears = new ArrayList<>();
-        for (Map.Entry<BlockPos, String> e : cells.entrySet()) {
-            if (e.getValue().equals("air") && solid.contains(e.getKey())) {
-                clears.add(e.getKey());
-            }
+        int low = todo.stream().mapToInt(BlockPos::getY).min().getAsInt();
+        List<BlockPos> level = todo.stream().filter(c -> c.getY() == low).toList();
+        BlockPos best = level.stream().filter(supported)
+                .min(Comparator.comparingInt((BlockPos c) -> manhattan(c, last)).thenComparingLong(BlockPos::asLong))
+                .orElse(null);
+        if (best != null) {
+            return new Next(best, List.of());
         }
-        clears.sort(Comparator.comparingInt((BlockPos c) -> -c.getY()).thenComparingInt(c -> manhattan(c, start)));
-        List<Step> steps = new ArrayList<>();
-        for (BlockPos c : clears) {
-            steps.add(new Step("clear", c));
-        }
-        solid.removeAll(clears);
-        Set<BlockPos> todo = new HashSet<>();
-        for (Map.Entry<BlockPos, String> e : cells.entrySet()) {
-            if (!e.getValue().equals("air") && !isSolid.test(e.getKey())) {
-                todo.add(e.getKey());
-            }
-        }
-        BlockPos pos = start;
-        while (!todo.isEmpty()) {
-            int low = todo.stream().mapToInt(BlockPos::getY).min().getAsInt();
-            List<BlockPos> level = todo.stream().filter(c -> c.getY() == low).sorted(Blueprint::tuple).toList();
-            List<BlockPos> ready = level.stream().filter(c -> supported(c, solid, isSolid, cells)).toList();
-            if (ready.isEmpty()) {
-                for (BlockPos c : level) {
-                    steps.add(new Step("no_support", c));
-                    todo.remove(c);
-                }
-                continue;
-            }
-            BlockPos from = pos;
-            BlockPos next = ready.stream()
-                    .min(Comparator.comparingInt((BlockPos c) -> manhattan(c, from)).thenComparing(Blueprint::tuple))
-                    .get();
-            steps.add(new Step("place", next));
-            solid.add(next);
-            todo.remove(next);
-            pos = next;
-        }
-        return steps;
-    }
-
-    /** A pending cell of the build holds nothing up; what is already there, or placed, does. */
-    public static boolean supported(BlockPos c, Set<BlockPos> solid, Predicate<BlockPos> isSolid,
-            Map<BlockPos, String> cells) {
-        for (BlockPos n : new BlockPos[] { c.below(), c.above(), c.east(), c.west(), c.south(), c.north() }) {
-            if (solid.contains(n) || (!cells.containsKey(n) && isSolid.test(n))) {
-                return true;
-            }
-        }
-        return false;
+        List<BlockPos> stranded = new ArrayList<>(level);
+        stranded.sort(Comparator.comparingLong(BlockPos::asLong));
+        return new Next(null, stranded);
     }
 
     public static int manhattan(BlockPos a, BlockPos b) {
         return Math.abs(a.getX() - b.getX()) + Math.abs(a.getY() - b.getY()) + Math.abs(a.getZ() - b.getZ());
-    }
-
-    // python compares cells as (x, y, z) tuples
-    private static int tuple(BlockPos a, BlockPos b) {
-        return Comparator.comparingInt((BlockPos p) -> p.getX()).thenComparingInt(p -> p.getY())
-                .thenComparingInt(p -> p.getZ()).compare(a, b);
     }
 }

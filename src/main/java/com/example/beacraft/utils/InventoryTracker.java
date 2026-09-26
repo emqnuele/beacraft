@@ -1,17 +1,21 @@
 package com.example.beacraft.utils;
 
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * How many more of what find_block looks for she carries than when it started.
+ * What counts is what those blocks drop ({@link DropQuery}), never a piece of
+ * the name.
+ */
 public class InventoryTracker {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-tracker");
 
     private final String query;
     private final int targetCount;
-    private int initialCount = 0;
+    private final int initialCount;
     private int currentCollected = 0;
     private boolean isFinished = false;
 
@@ -19,31 +23,18 @@ public class InventoryTracker {
         this.query = query;
         this.targetCount = targetCount;
         this.initialCount = countItems(client);
-        this.currentCollected = 0;
-        this.isFinished = false;
-
-        LOGGER.info("[InventoryTracker] Initialized for '" + query + "'. Initial Count: " + initialCount
-                + ", Target Delta: " + targetCount);
+        LOGGER.debug("tracking " + query + ": " + initialCount + " carried, " + targetCount + " more wanted");
     }
 
     public void tick(Minecraft client) {
-        if (isFinished)
+        if (isFinished) {
             return;
-
-        int currentTotal = countItems(client);
-
-        // Calculate delta (Max 0 to avoid negative if user drops items)
-        this.currentCollected = Math.max(0, currentTotal - initialCount);
-
-        // Debug log occasionally
-        if (client.player != null && client.player.tickCount % 20 == 0) {
-            LOGGER.info("[InventoryTracker] " + query + ": " + currentCollected + "/" + targetCount + " (Total: "
-                    + currentTotal + ")");
         }
-
+        // never below zero: something she drops or uses on the way is not negative progress
+        currentCollected = Math.max(0, countItems(client) - initialCount);
         if (currentCollected >= targetCount) {
             isFinished = true;
-            LOGGER.info("[InventoryTracker] Goal Reached! Collected " + currentCollected + " " + query);
+            LOGGER.info("collected " + currentCollected + " " + query);
         }
     }
 
@@ -59,19 +50,33 @@ public class InventoryTracker {
         return initialCount;
     }
 
+    /** Room for one more drop: a free slot, or a stack of it that is not full. */
+    public boolean hasRoom(Minecraft client) {
+        if (client.player == null) {
+            return false;
+        }
+        var inv = client.player.getInventory();
+        if (inv.getFreeSlot() >= 0) {
+            return true;
+        }
+        for (int i = 0; i < Hands.SLOTS; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty() && stack.getCount() < stack.getMaxStackSize() && DropQuery.counts(Hands.id(stack), query)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private int countItems(Minecraft client) {
-        if (client.player == null)
+        if (client.player == null) {
             return 0;
-
+        }
         int count = 0;
-        for (int i = 0; i < client.player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = client.player.getInventory().getItem(i);
-            if (stack.isEmpty())
-                continue;
-
-            String itemId = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
-
-            if (SmartBlockMatcher.countsAs(itemId, query)) {
+        var inv = client.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty() && DropQuery.counts(Hands.id(stack), query)) {
                 count += stack.getCount();
             }
         }

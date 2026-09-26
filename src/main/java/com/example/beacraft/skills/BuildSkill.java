@@ -47,7 +47,14 @@ public class BuildSkill implements Skill {
     private static final int PASSES = 2;
     private static final int LISTED = 4;
 
-    private enum State { CLEARING, LEAVING, PLACING, FINISHED }
+    private enum State { CLEARING, LEAVING, PLACING, SCAFFOLDING, FINISHED }
+
+    // cells no spot on the ground reaches: once the passes are done, a pillar beside them,
+    // the cells placed from its top, and the pillar dug back down
+    private static final int MAX_SCAFFOLDS = 8;
+    private static final int MAX_SCAFFOLD_HEIGHT = 16;
+
+    private enum Climb { WALK, UP, PLACE, DOWN }
 
     private State state = State.FINISHED;
     private String result = "SUCCESS";
@@ -81,6 +88,17 @@ public class BuildSkill implements Skill {
     private final List<String> wrongState = new ArrayList<>();
     private final List<String> leftAlone = new ArrayList<>();
 
+    private final Set<BlockPos> outOfReach = new java.util.LinkedHashSet<>();
+    private final Set<BlockPos> scaffoldTried = new HashSet<>();
+    private com.example.beacraft.utils.StandingSpots.Scaffold scaffold;
+    private String scaffoldBlock;
+    private Climb climb;
+    private MoveSkill climbWalk;
+    private PillarSkill pillar;
+    private MineDownSkill descend;
+    private final java.util.ArrayDeque<BlockPos> fromTop = new java.util.ArrayDeque<>();
+    private int scaffolds;
+
     @Override
     public void start(JsonObject params, Minecraft client) {
         if (client.player == null || client.level == null) {
@@ -110,9 +128,18 @@ public class BuildSkill implements Skill {
         }
         pairHalves();
 
-        // absent: only cells that must be empty are cleared; true: every wrong block too
-        boolean clearAir = !params.has("clear") || params.get("clear").getAsBoolean();
-        boolean clearWrong = params.has("clear") && params.get("clear").getAsBoolean();
+        // absent: only cells that must be empty are cleared; true: every wrong block too;
+        // "all": even doors, chests, beds and the rest of the protected set
+        String clear = clearMode(params);
+        if (clear == null) {
+            fail("FAILURE_INVALID_ARGS", "clear is true, false or \"all\".");
+            return;
+        }
+        boolean clearAir = !clear.equals("false");
+        boolean clearWrong = clear.equals("true") || clear.equals("all");
+        boolean clearProtected = clear.equals("all");
+        java.util.Set<net.minecraft.world.level.block.Block> keep =
+                com.example.beacraft.utils.MinecraftWorldOracle.protectedSet(client.level);
         boolean dryRun = params.has("dry_run") && params.get("dry_run").getAsBoolean();
 
         Map<BlockPos, String> toPlace = new LinkedHashMap<>();
@@ -125,22 +152,25 @@ public class BuildSkill implements Skill {
                 alreadyOk++;
                 continue;
             }
+            // someone's door, chest or bed stays unless the build says "all"
+            boolean guarded = !clearProtected && keep.contains(now.getBlock());
             if (target.equals("air")) {
                 if (now.getFluidState().isEmpty() || !now.canBeReplaced()) {
-                    if (clearAir) {
+                    if (clearAir && !guarded) {
                         clears.add(p);
                     } else {
-                        leftAlone.add(Hands.id(now) + " at " + Fmt.pos(p));
+                        leftAlone.add(Hands.id(now) + " at " + Fmt.pos(p) + (guarded ? " (protected)" : ""));
                     }
                 }
                 continue;
             }
             toPlace.put(p, e.getValue());
             if (!now.canBeReplaced()) {
-                if (clearWrong) {
+                if (clearWrong && !guarded) {
                     clears.add(p);
                 } else {
-                    leftAlone.add(Hands.id(now) + " at " + Fmt.pos(p) + " (wanted " + target + ")");
+                    leftAlone.add(Hands.id(now) + " at " + Fmt.pos(p) + " (wanted " + target
+                            + (guarded ? "; protected: clear \"all\" breaks it" : "") + ")");
                     continue;
                 }
             }
@@ -164,6 +194,23 @@ public class BuildSkill implements Skill {
             log.add("short of " + describe(short_) + " before starting");
         }
         state = clears.isEmpty() ? State.LEAVING : State.CLEARING;
+    }
+
+    // true, false or "all"; null when it is none of them
+    private static String clearMode(JsonObject params) {
+        if (!params.has("clear") || params.get("clear").isJsonNull()) {
+            return "absent";
+        }
+        var v = params.get("clear");
+        if (!v.isJsonPrimitive()) {
+            return null;
+        }
+        var p = v.getAsJsonPrimitive();
+        if (p.isBoolean()) {
+            return p.getAsBoolean() ? "true" : "false";
+        }
+        String text = p.getAsString().strip().toLowerCase(java.util.Locale.ROOT);
+        return text.equals("all") || text.equals("true") || text.equals("false") ? text : null;
     }
 
     /** A cell meant to hold a block: she never stands in one, done or not. */
@@ -263,6 +310,7 @@ public class BuildSkill implements Skill {
             case CLEARING -> clear(client);
             case LEAVING -> leave(client);
             case PLACING -> place(client);
+            case SCAFFOLDING -> climb(client);
             default -> { }
         }
     }
@@ -376,6 +424,9 @@ public class BuildSkill implements Skill {
                 log.add("second pass over " + todo.size() + " cells that failed");
                 return;
             }
+            if (startScaffold(client)) {
+                return;
+            }
             conclude(client);
             return;
         }
@@ -408,21 +459,15 @@ public class BuildSkill implements Skill {
 
     /** The lowest level first; within it, a cell something already holds up, nearest to the last one. */
     private BlockPos next(Minecraft client) {
-        while (!todo.isEmpty()) {
-            int low = todo.stream().mapToInt(BlockPos::getY).min().getAsInt();
-            List<BlockPos> level = todo.stream().filter(c -> c.getY() == low).toList();
-            List<BlockPos> ready = new ArrayList<>();
-            for (BlockPos c : level) {
-                if (supported(client, c)) {
-                    ready.add(c);
-                }
+        while (true) {
+            Blueprint.Next next = Blueprint.next(todo, c -> supported(client, c), last);
+            if (next == null) {
+                return null;
             }
-            if (!ready.isEmpty()) {
-                BlockPos from = last;
-                return ready.stream().min(Comparator.comparingInt((BlockPos c) -> Blueprint.manhattan(c, from))
-                        .thenComparingLong(BlockPos::asLong)).get();
+            if (next.cell() != null) {
+                return next.cell();
             }
-            for (BlockPos c : level) {
+            for (BlockPos c : next.stranded()) {
                 // hanging off a cell there was no material for: short of blocks, not of support
                 if (exhausted.contains(specs.get(c).name())) {
                     missing.merge(specs.get(c).name(), 1, Integer::sum);
@@ -432,7 +477,6 @@ public class BuildSkill implements Skill {
                 todo.remove(c);
             }
         }
-        return null;
     }
 
     private boolean supported(Minecraft client, BlockPos c) {
@@ -466,11 +510,18 @@ public class BuildSkill implements Skill {
                 if (pass < PASSES) {
                     retry.add(p.pos());
                 }
+                if (p.getResult().equals("FAILURE_OUT_OF_REACH")) {
+                    outOfReach.add(p.pos());
+                }
             }
             default -> failed.put(p.pos(), p.getResult() + ": " + p.message());
         }
-        if (p.getResult().equals("SUCCESS") && pass > 1) {
-            failed.remove(p.pos());
+        if (p.getResult().equals("SUCCESS")) {
+            outOfReach.remove(p.pos());
+            noSupport.remove(p.pos());
+            if (pass > 1) {
+                failed.remove(p.pos());
+            }
         }
         if (attempted % PROGRESS_EVERY == 0) {
             progress();
@@ -487,6 +538,178 @@ public class BuildSkill implements Skill {
         json.addProperty("message", "building: " + done + " placed, " + (todo.size() + retry.size()) + " to go"
                 + (missing.isEmpty() ? "" : "; out of " + String.join(", ", missing.keySet())));
         ActionManager.broadcast(json);
+    }
+
+    // --- up a pillar, for what the ground does not reach ----------------------
+
+    private boolean startScaffold(Minecraft client) {
+        com.example.beacraft.utils.WorldOracle world = new com.example.beacraft.utils.MinecraftWorldOracle(client);
+        BlockPos me = client.player.blockPosition();
+        while (scaffolds < MAX_SCAFFOLDS) {
+            BlockPos cell = outOfReach.stream()
+                    .filter(c -> !scaffoldTried.contains(c)
+                            && !Blueprint.satisfied(specs.get(c).name(), Hands.id(client.level.getBlockState(c))))
+                    .min(Comparator.comparingInt((BlockPos c) -> c.getY()).thenComparingInt(c -> Blueprint.manhattan(c, me))
+                            .thenComparingLong(BlockPos::asLong))
+                    .orElse(null);
+            if (cell == null) {
+                return false;
+            }
+            scaffoldTried.add(cell);
+            com.example.beacraft.utils.StandingSpots.Scaffold s = com.example.beacraft.utils.StandingSpots.scaffold(cell,
+                    world, cells::containsKey, this::inside, me, MAX_SCAFFOLD_HEIGHT);
+            if (s == null) {
+                log.add("nowhere beside " + Fmt.pos(cell) + " to pillar up from");
+                continue;
+            }
+            String block = scaffoldBlock(client, s.height());
+            if (block == null) {
+                log.add("not enough spare blocks to pillar " + s.height() + " up to " + Fmt.pos(cell));
+                return false;
+            }
+            scaffolds++;
+            scaffold = s;
+            scaffoldBlock = block;
+            log.add("pillaring " + s.height() + " up with " + block + " at " + Fmt.pos(s.base()) + " to reach "
+                    + Fmt.pos(cell));
+            climbWalk = new MoveSkill();
+            JsonObject p = new JsonObject();
+            p.addProperty("x", s.base().getX());
+            p.addProperty("y", s.base().getY());
+            p.addProperty("z", s.base().getZ());
+            p.addProperty("allowPillaring", false);
+            p.addProperty("allowBridging", false);
+            p.addProperty("allowMining", false);
+            climbWalk.start(p, client);
+            climb = Climb.WALK;
+            state = State.SCAFFOLDING;
+            ActionManager.updatePhase("build: pillaring up");
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * A full block she carries more of than the cells left will take: the
+     * pillar comes back to her as she digs it down, but not before those cells
+     * are placed.
+     */
+    private String scaffoldBlock(Minecraft client, int height) {
+        Map<String, Integer> needs = new TreeMap<>();
+        for (BlockPos c : outOfReach) {
+            needs.merge(specs.get(c).name(), 1, Integer::sum);
+        }
+        needs = itemNames(needs);
+        String best = null;
+        int spare = 0;
+        for (Map.Entry<String, Integer> e : Inventories.counts(client.player.getInventory()).entrySet()) {
+            Identifier id = Identifier.tryParse(e.getKey());
+            if (id == null || !BuiltInRegistries.ITEM.containsKey(id)
+                    || !(BuiltInRegistries.ITEM.getValue(id) instanceof net.minecraft.world.item.BlockItem bi)
+                    || !bi.getBlock().defaultBlockState().canOcclude()
+                    || bi.getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
+                continue;
+            }
+            int free = e.getValue() - needs.getOrDefault(id.getPath(), 0);
+            if (free >= height && free > spare) {
+                best = id.getPath();
+                spare = free;
+            }
+        }
+        return best;
+    }
+
+    private void climb(Minecraft client) {
+        switch (climb) {
+            case WALK -> {
+                climbWalk.tick(client);
+                if (!climbWalk.isFinished()) {
+                    return;
+                }
+                climbWalk = null;
+                if (!client.player.blockPosition().equals(scaffold.base())) {
+                    log.add("could not get to " + Fmt.pos(scaffold.base()) + " to pillar up");
+                    state = State.PLACING;
+                    return;
+                }
+                pillar = new PillarSkill();
+                JsonObject p = new JsonObject();
+                p.addProperty("height", scaffold.height());
+                p.addProperty("block", scaffoldBlock);
+                pillar.start(p, client);
+                climb = Climb.UP;
+            }
+            case UP -> {
+                pillar.tick(client);
+                if (!pillar.isFinished()) {
+                    return;
+                }
+                if (!"SUCCESS".equals(pillar.getResult())) {
+                    log.add("the pillar stopped short: " + pillar.message());
+                }
+                pillar = null;
+                fromTop.clear();
+                BlockPos feet = client.player.blockPosition();
+                // every cell still to do that the top reaches: the rows above the one it was built for
+                // had nothing to rest on until that one was placed
+                specs.keySet().stream()
+                        .filter(c -> solidCell(c) && !companionOf.containsKey(c)
+                                && com.example.beacraft.utils.StandingSpots.reachesBox(feet, c,
+                                        com.example.beacraft.utils.StandingSpots.BOX_REACH))
+                        .sorted(Comparator.comparingInt((BlockPos c) -> c.getY()).thenComparingLong(BlockPos::asLong))
+                        .forEach(fromTop::add);
+                climb = Climb.PLACE;
+                ActionManager.updatePhase("build: placing from a pillar");
+            }
+            case PLACE -> {
+                if (placer != null) {
+                    placer.tick(client);
+                    if (!placer.isFinished()) {
+                        return;
+                    }
+                    settle(placer);
+                    placer = null;
+                }
+                BlockPos c = fromTop.poll();
+                while (c != null && (Blueprint.satisfied(specs.get(c).name(), Hands.id(client.level.getBlockState(c)))
+                        || !supported(client, c) || exhausted.contains(specs.get(c).name()))) {
+                    c = fromTop.poll();
+                }
+                if (c != null) {
+                    Placer.Options options = new Placer.Options();
+                    options.keepOut = this::solidCell;
+                    options.alsoFree = companionsOf(c);
+                    options.stayPut = true;
+                    placer = new Placer(c, specs.get(c), options);
+                    placer.start(new JsonObject(), client);
+                    return;
+                }
+                int depth = client.player.blockPosition().getY() - scaffold.base().getY();
+                if (depth <= 0) {
+                    state = State.PLACING;
+                    return;
+                }
+                descend = new MineDownSkill();
+                JsonObject p = new JsonObject();
+                p.addProperty("depth", depth);
+                descend.start(p, client);
+                climb = Climb.DOWN;
+                ActionManager.updatePhase("build: digging the pillar down");
+            }
+            case DOWN -> {
+                descend.tick(client);
+                if (!descend.isFinished()) {
+                    return;
+                }
+                log.add("SUCCESS".equals(descend.getResult()) ? "dug the pillar at " + Fmt.pos(scaffold.base())
+                        + " back down" : "could not dig the pillar back down (" + descend.getResult() + ")");
+                descend = null;
+                // what had nothing to rest on may have something now: one more try, from the ground or a pillar
+                todo.addAll(noSupport);
+                noSupport.clear();
+                state = State.PLACING;
+            }
+        }
     }
 
     // --- the answer -------------------------------------------------------------
@@ -571,10 +794,28 @@ public class BuildSkill implements Skill {
             placer.stop(client);
             placer = null;
         }
+        if (climbWalk != null) {
+            climbWalk.stop(client);
+            climbWalk = null;
+        }
+        if (pillar != null) {
+            pillar.stop(client);
+            pillar = null;
+        }
+        if (descend != null) {
+            descend.stop(client);
+            descend = null;
+        }
         if (state != State.FINISHED) {
-            message = "stopped after placing " + done + " cells.";
+            message = "stopped after placing " + done + " cells"
+                    + (state == State.SCAFFOLDING ? ", up a pillar at " + Fmt.pos(scaffold.base()) : "") + ".";
             state = State.FINISHED;
         }
+    }
+
+    @Override
+    public boolean holdsHead() {
+        return placer != null && placer.holdsHead() || miner != null && miner.holdsHead();
     }
 
     @Override
@@ -601,7 +842,9 @@ public class BuildSkill implements Skill {
     public String describeProgress() {
         String now = placer != null ? "; " + placer.describeProgress()
                 : clearing != null && miner != null ? "; clearing " + Fmt.pos(clearing) : "";
-        return "building, " + done + " placed and " + (todo.size() + retry.size()) + " to go" + now;
+        // what the watchdog says when the time runs out: the same build again carries on
+        return "building, " + done + " placed and " + (todo.size() + retry.size()) + " to go" + now
+                + "; send the same build again to carry on (what is already right is skipped)";
     }
 
     @Override

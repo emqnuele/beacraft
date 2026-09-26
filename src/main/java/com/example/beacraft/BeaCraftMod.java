@@ -19,6 +19,7 @@ public class BeaCraftMod implements ClientModInitializer {
     public static final int PROTOCOL_VERSION = Protocol.VERSION;
 
     private static final Gson GSON = new Gson();
+    private static final com.example.beacraft.utils.Guard GUARD = new com.example.beacraft.utils.Guard(LOGGER);
 
     private SimpleWebSocketServer server;
 
@@ -42,7 +43,7 @@ public class BeaCraftMod implements ClientModInitializer {
     private void onClientTick(net.minecraft.client.Minecraft client) {
         if (client.player == null)
             return;
-        com.example.beacraft.utils.Planners.prepare();
+        GUARD.run("baritone setup", com.example.beacraft.utils.Planners::prepare);
 
         boolean connected = server != null && server.hasActiveConnections();
 
@@ -57,39 +58,27 @@ public class BeaCraftMod implements ClientModInitializer {
             activateAutomation(client);
         }
 
-        // 0. Self Preservation (Passive Defense)
-        SelfPreservationManager.tick(client);
+        // each part of the body on its own: one that throws must not take the others, or the game, down
+        GUARD.run("self-preservation", () -> SelfPreservationManager.tick(client));
+        GUARD.run("actions", () -> ActionManager.tick(client));
+        GUARD.run("auto-eat", () -> AutoEatManager.tick(client));
+        GUARD.run("clutch", () -> GravityDefyerManager.tick(client));
+        GUARD.run("death", () -> DeathManager.tick(client));
+        GUARD.run("stuck watchdog", () -> StuckManager.tick(client));
 
-        // 1. Legs (Movement logic)
-        ActionManager.tick(client);
-
-        // 1.5. Stomach (Auto Eat)
-        AutoEatManager.tick(client);
-
-        // 1.8. Gravity Defyer (Auto MLG)
-        GravityDefyerManager.tick(client);
-
-        // 1.9. Death Handler
-        DeathManager.tick(client);
-
-        // 1.95. Stuck Anti-Stuck Watchdog
-        StuckManager.tick(client);
-
-        // 2. Eyes (Lidar/Data sending) - Every 20 ticks (approx 1 second)
+        // the state packet, once a second
         tickCounter++;
         if (tickCounter >= 20) {
             tickCounter = 0;
-            try {
+            GUARD.run("state packet", () -> {
                 // join/leave come from diffing the tab list: the system chat line
                 // carries no uuid and a server can reword or suppress it
                 ChatListener.tickPlayerList(client);
                 String jsonPacket = GameStateGatherer.captureGamePacket(client);
-                if (server != null && connected) {
-                    server.broadcast(jsonPacket); // Broadcast to Python middleware
+                if (server != null && server.hasActiveConnections()) {
+                    server.broadcast(jsonPacket);
                 }
-            } catch (Exception e) {
-                LOGGER.error("Error generating game packet", e);
-            }
+            });
         }
     }
 
@@ -112,6 +101,7 @@ public class BeaCraftMod implements ClientModInitializer {
         tickCounter = 0;
 
         ActionManager.interruptAll("the agent disconnected");
+        com.example.beacraft.utils.MinecraftWorldOracle.forget();
 
         AutoEatManager.reset();
         SelfPreservationManager.reset(client);

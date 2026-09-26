@@ -84,6 +84,23 @@ public final class Protocol {
         return json;
     }
 
+    /**
+     * A request that was answered when it started and went on by itself
+     * (following someone) has ended: lost them, replaced, stopped.
+     *
+     * @param id the request that started it, long since answered
+     */
+    public static JsonObject activity(String action, String id, String result, String message) {
+        JsonObject json = new JsonObject();
+        json.addProperty("type", "activity");
+        json.addProperty("action", action);
+        json.addProperty("id", id);
+        json.addProperty("event", "ended");
+        json.addProperty("result", result);
+        json.addProperty("message", message == null || message.isBlank() ? action + " ended with " + result : message);
+        return json;
+    }
+
     /** A packet as it goes on the wire. */
     public static String wire(JsonObject json) {
         return WIRE.toJson(json);

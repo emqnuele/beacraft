@@ -52,55 +52,94 @@ public final class Pathfinder {
      */
     public static PathResult findPath(BlockPos start, BlockPos goal, double range, WorldOracle world,
             PathOptions options) {
-        Search search = new Search(goal, range * OCTILE_PER_EUCLID, world, options);
-        Comparator<PathNode> cheapestFirst = Comparator
+        return start(start, goal, range, world, options).step(Integer.MAX_VALUE);
+    }
+
+    /** A search to be worked on a slice at a time: {@link Run#step} until it answers. */
+    public static Run start(BlockPos start, BlockPos goal, double range, WorldOracle world, PathOptions options) {
+        return new Run(start, goal, range, new Search(goal, range * OCTILE_PER_EUCLID, world, options));
+    }
+
+    /**
+     * One search in progress. A search of fifteen thousand nodes took up to 89
+     * ms on the client thread in one go (measured, R-tower): a dropped frame on
+     * stream every time a route was hard. Done a slice per tick, the frames
+     * keep coming and the answer is the same.
+     */
+    public static final class Run {
+        private final BlockPos goal;
+        private final double range;
+        private final Search search;
+        private final PriorityQueue<PathNode> open = new PriorityQueue<>(Comparator
                 .comparingDouble((PathNode node) -> node.fCost)
                 // among equal estimates prefer the node that already walked further:
                 // without this, open ground turns into a breadth-first sweep
-                .thenComparingDouble(node -> -node.gCost);
+                .thenComparingDouble(node -> -node.gCost));
+        private final Map<BlockPos, Double> bestCost = new HashMap<>();
+        private final Set<BlockPos> closed = new HashSet<>();
+        private PathNode closest;
+        private int expanded;
+        private PathResult result;
 
-        PriorityQueue<PathNode> open = new PriorityQueue<>(cheapestFirst);
-        Map<BlockPos, Double> bestCost = new HashMap<>();
-        Set<BlockPos> closed = new HashSet<>();
-
-        PathNode startNode = new PathNode(start, PathNode.ActionType.WALK, null, 0, search.heuristic(start));
-        open.add(startNode);
-        bestCost.put(start, 0.0);
-
-        PathNode closest = startNode;
-        int expanded = 0;
-
-        while (!open.isEmpty() && expanded < options.maxNodes()) {
-            PathNode current = open.poll();
-            if (!closed.add(current.pos)) {
-                continue; // a cheaper copy of this position was already expanded
-            }
-            expanded++;
-
-            if (current.pos.distSqr(goal) <= range * range) {
-                return new PathResult(PathResult.Status.COMPLETE, reconstruct(current), expanded);
-            }
-            if (isCloser(current, closest)) {
-                closest = current;
-            }
-
-            for (PathNode neighbor : search.expand(current)) {
-                if (closed.contains(neighbor.pos)) {
-                    continue;
-                }
-                Double known = bestCost.get(neighbor.pos);
-                if (known == null || neighbor.gCost < known) {
-                    bestCost.put(neighbor.pos, neighbor.gCost);
-                    open.add(neighbor);
-                }
-            }
+        private Run(BlockPos start, BlockPos goal, double range, Search search) {
+            this.goal = goal;
+            this.range = range;
+            this.search = search;
+            PathNode startNode = new PathNode(start, PathNode.ActionType.WALK, null, 0, search.heuristic(start));
+            open.add(startNode);
+            bestCost.put(start, 0.0);
+            closest = startNode;
         }
 
-        List<PathNode> partial = reconstruct(closest);
-        if (partial.isEmpty()) {
-            return new PathResult(PathResult.Status.FAILED, List.of(), expanded);
+        /** Nodes looked at so far. */
+        public int expanded() {
+            return expanded;
         }
-        return new PathResult(PathResult.Status.PARTIAL, partial, expanded);
+
+        /**
+         * Look at up to {@code budget} more nodes.
+         *
+         * @return the answer, or null when the budget ran out first
+         */
+        public PathResult step(int budget) {
+            if (result != null) {
+                return result;
+            }
+            int slice = 0;
+            while (!open.isEmpty() && expanded < search.options().maxNodes()) {
+                if (slice++ >= budget) {
+                    return null;
+                }
+                PathNode current = open.poll();
+                if (!closed.add(current.pos)) {
+                    continue; // a cheaper copy of this position was already expanded
+                }
+                expanded++;
+
+                if (current.pos.distSqr(goal) <= range * range) {
+                    result = new PathResult(PathResult.Status.COMPLETE, reconstruct(current), expanded);
+                    return result;
+                }
+                if (isCloser(current, closest)) {
+                    closest = current;
+                }
+
+                for (PathNode neighbor : search.expand(current)) {
+                    if (closed.contains(neighbor.pos)) {
+                        continue;
+                    }
+                    Double known = bestCost.get(neighbor.pos);
+                    if (known == null || neighbor.gCost < known) {
+                        bestCost.put(neighbor.pos, neighbor.gCost);
+                        open.add(neighbor);
+                    }
+                }
+            }
+            List<PathNode> partial = reconstruct(closest);
+            result = partial.isEmpty() ? new PathResult(PathResult.Status.FAILED, List.of(), expanded)
+                    : new PathResult(PathResult.Status.PARTIAL, partial, expanded);
+            return result;
+        }
     }
 
     /**

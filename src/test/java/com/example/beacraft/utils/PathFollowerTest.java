@@ -90,4 +90,15 @@ class PathFollowerTest {
         assertEquals(1, PathFollower.advance(path, 0, standingIn(1, 64, 0)),
                 "jumped to the far end of a path that loops back");
     }
+
+    @Test
+    @DisplayName("a pillar step is not done at the top of the jump, only once she stands on the block")
+    void pillarNotDoneMidJump() {
+        PathNode up = node(0, -58, 0, PathNode.ActionType.PILLAR);
+        Vec3 apex = new Vec3(0.5, -57.8, 0.5);
+        assertFalse(PathFollower.reached(up, apex, false), "in the air over an empty cell");
+        assertTrue(PathFollower.reached(up, new Vec3(0.5, -58.0, 0.5), true));
+        List<PathNode> path = List.of(up, node(-1, -57, 0, PathNode.ActionType.JUMP));
+        assertEquals(0, PathFollower.advance(path, 0, apex, false));
+    }
 }

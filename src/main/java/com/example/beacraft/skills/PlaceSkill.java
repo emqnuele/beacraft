@@ -108,6 +108,11 @@ public class PlaceSkill implements Skill {
     }
 
     @Override
+    public boolean holdsHead() {
+        return placer != null && placer.holdsHead();
+    }
+
+    @Override
     public boolean isFinished() {
         return finished;
     }

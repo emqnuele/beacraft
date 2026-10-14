@@ -62,7 +62,10 @@ def gradle_properties() -> dict:
 
 
 def changelog_for(version: str) -> str:
-    path = ROOT / "changelogs" / f"{version}.md"
+    # the loader's own notes first: a port has less to say than the release it ports
+    path = ROOT / "changelogs" / f"{version}-{LOADER}.md"
+    if not path.exists():
+        path = ROOT / "changelogs" / f"{version}.md"
     if not path.exists():
         sys.exit(f"No changelog at {path.relative_to(ROOT)}. Write one before publishing.")
     return path.read_text().strip()

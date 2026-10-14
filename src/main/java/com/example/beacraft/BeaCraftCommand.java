@@ -1,10 +1,11 @@
 package com.example.beacraft;
 
 import com.example.beacraft.utils.Planners;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
-import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * The in-game switch for the planner: {@code /beacraft baritone on|off}.
@@ -18,37 +19,40 @@ public final class BeaCraftCommand {
     }
 
     public static void register() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(
-                ClientCommands.literal("beacraft")
-                        .then(ClientCommands.literal("baritone")
-                                .then(ClientCommands.literal("off")
+        NeoForge.EVENT_BUS.addListener(RegisterClientCommandsEvent.class, event -> event.getDispatcher().register(
+                Commands.literal("beacraft")
+                        .then(Commands.literal("baritone")
+                                .then(Commands.literal("off")
                                         .executes(context -> set(context.getSource(), Planners.Mode.OFF)))
-                                .then(ClientCommands.literal("plan")
+                                .then(Commands.literal("plan")
                                         .executes(context -> set(context.getSource(), Planners.Mode.PLAN)))
-                                .then(ClientCommands.literal("full")
+                                .then(Commands.literal("full")
                                         .executes(context -> set(context.getSource(), Planners.Mode.FULL)))
                                 .executes(context -> status(context.getSource())))));
     }
 
-    private static int set(FabricClientCommandSource source, Planners.Mode wanted) {
+    private static int set(CommandSourceStack source, Planners.Mode wanted) {
         Planners.setMode(wanted);
         if (wanted != Planners.Mode.OFF && !Planners.baritoneInstalled()) {
-            source.sendFeedback(Component.literal(
-                    "Baritone is not installed, so BeaCraft keeps planning on its own."));
+            reply(source, "Baritone is not installed, so BeaCraft keeps planning on its own.");
             return 1;
         }
-        source.sendFeedback(Component.literal(switch (wanted) {
+        reply(source, switch (wanted) {
             case OFF -> "BeaCraft plans and walks on its own.";
             case PLAN -> "Baritone plans the route, BeaCraft walks it.";
             case FULL -> "Baritone plans and walks it, parkour included.";
-        }));
+        });
         return 1;
     }
 
-    private static int status(FabricClientCommandSource source) {
+    private static int status(CommandSourceStack source) {
         String installed = Planners.baritoneInstalled() ? "installed" : "not installed";
-        source.sendFeedback(Component.literal("Baritone is " + installed + ", mode "
-                + Planners.mode() + "; routes come from " + Planners.activeName() + "."));
+        reply(source, "Baritone is " + installed + ", mode "
+                + Planners.mode() + "; routes come from " + Planners.activeName() + ".");
         return 1;
+    }
+
+    private static void reply(CommandSourceStack source, String text) {
+        source.sendSuccess(() -> Component.literal(text), false);
     }
 }

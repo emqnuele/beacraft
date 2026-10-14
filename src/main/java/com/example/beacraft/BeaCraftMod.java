@@ -3,14 +3,19 @@ package com.example.beacraft;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.loader.api.FabricLoader;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.fml.ModList;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 
-public class BeaCraftMod implements ClientModInitializer {
+// client only: a server never loads it, and a server without it never refuses a player who has it
+@Mod(value = BeaCraftMod.MOD_ID, dist = Dist.CLIENT)
+public class BeaCraftMod {
     public static final String MOD_ID = "beacraft";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
@@ -26,8 +31,7 @@ public class BeaCraftMod implements ClientModInitializer {
     private int tickCounter = 0;
     private boolean automationEnabled = false;
 
-    @Override
-    public void onInitializeClient() {
+    public BeaCraftMod() {
         LOGGER.info("Initializing BeaCraft " + modVersion() + " on Minecraft " + gameVersion());
 
         startWebSocketServer();
@@ -36,8 +40,8 @@ public class BeaCraftMod implements ClientModInitializer {
         ChatListener.register();
         BeaCraftCommand.register();
 
-        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK
-                .register(this::onClientTick);
+        NeoForge.EVENT_BUS.addListener(ClientTickEvent.Post.class,
+                event -> onClientTick(net.minecraft.client.Minecraft.getInstance()));
     }
 
     private void onClientTick(net.minecraft.client.Minecraft client) {
@@ -182,8 +186,8 @@ public class BeaCraftMod implements ClientModInitializer {
     // asked of the loader rather than of minecraft: no mapping to break when
     // the mod is loaded, wrongly, on another game version
     private static String versionOf(String modId) {
-        return FabricLoader.getInstance().getModContainer(modId)
-                .map(container -> container.getMetadata().getVersion().getFriendlyString())
+        return ModList.get().getModContainerById(modId)
+                .map(container -> container.getModInfo().getVersion().toString())
                 .orElse("unknown");
     }
 }

@@ -1,4 +1,4 @@
-# BeaCraft — Fabric 1.21.1 mod build env
+# BeaCraft — NeoForge 26.2 mod build env
 # portable, self-contained: java lives in ./.jdk, nothing touches the global OS
 
 .ONESHELL:
@@ -72,7 +72,7 @@ baritone-api: setup
 	rm -rf "$$tmp"; \
 	echo ">> libs/baritone-api-$$mcv.jar pronto"
 
-## build: build completa + jar remappato della mod
+## build: build completa + jar della mod
 .PHONY: build
 build: setup
 	@$(GRADLEW) build
@@ -84,15 +84,10 @@ build: setup
 jar:
 	@ls -1 build/libs/*.jar 2>/dev/null | grep -vE 'sources|dev' || echo "nessun jar, lancia: make build"
 
-## run: avvia Minecraft con la mod (client Fabric)
+## run: avvia Minecraft con la mod (client NeoForge)
 .PHONY: run
 run: setup
 	@$(GRADLEW) runClient
-
-## gensources: genera i sorgenti di Minecraft (per navigare l'API in IDE)
-.PHONY: gensources
-gensources: setup
-	@$(GRADLEW) genSources
 
 ## clean: rimuove gli artefatti di build
 .PHONY: clean

@@ -1,12 +1,12 @@
 # BeaCraft
 
-Fabric client mod for Minecraft `26.2` that exposes a local WebSocket server
+NeoForge client mod for Minecraft `26.2` that exposes a local WebSocket server
 and executes AI-driven actions ("skills") in game — a WebSocket-driven agent
 controller.
 
 - **Author:** `emqnuele`
 - **Version:** `3.0.0`
-- **Minecraft:** `26.2` · **Loader:** Fabric · **Java:** `25`
+- **Minecraft:** `26.2` · **Loader:** NeoForge `26.2.0.90` · **Java:** `25`
 
 ## Quick start
 
@@ -16,8 +16,8 @@ not require Java to be installed on your system. A local JDK is downloaded into
 
 ```bash
 make setup     # download a portable JDK 21 into ./.jdk (only if missing)
-make build     # compile + produce the remapped mod jar in build/libs/
-make run       # launch Minecraft with the mod (Fabric client)
+make build     # compile + produce the mod jar in build/libs/
+make run       # launch Minecraft with the mod (NeoForge client)
 ```
 
 Run `make help` to see every available command.
@@ -28,10 +28,9 @@ Run `make help` to see every available command.
 | `make compile`   | Compile classes only                                    |
 | `make test`      | Run the unit tests (pathfinding)                        |
 | `make baritone-api` | Rebuild the Baritone API jar in `libs/` (compile only) |
-| `make build`     | Full build + remapped publishable jar                   |
+| `make build`     | Full build + publishable jar                            |
 | `make jar`       | Print the path of the publishable jar                   |
-| `make run`       | Launch the Fabric client with the mod loaded            |
-| `make gensources`| Generate Minecraft sources for IDE navigation           |
+| `make run`       | Launch the NeoForge client with the mod loaded            |
 | `make clean`     | Remove build artifacts                                  |
 | `make clean-all` | `clean` + remove the local JDK                          |
 | `make env`       | Show the active Java environment                        |
@@ -119,12 +118,10 @@ stay comfortably apart. Rebuild that jar with `make baritone-api`.
 
 ## Install
 
-Use the official [Fabric installer](https://fabricmc.net/use/installer/) (or a
-launcher that installs Fabric the same way). The mod widens a few Minecraft
-members with an access widener written against the game's official names, which
-is the namespace Fabric Loader runs 26.x in when the profile adds no
-intermediary mappings, as the official profile does not. A launcher that adds
-intermediary mappings of its own is not supported.
+Install [NeoForge](https://neoforged.net/) `26.2.0.90` or newer for Minecraft `26.2`
+and drop the jar in the `mods` folder. The mod is client only. It widens a few
+Minecraft members with an access transformer (`META-INF/accesstransformer.cfg`)
+and nests its WebSocket library in the jar, so there is nothing else to install.
 
 ## Runtime behavior
 

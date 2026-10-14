@@ -30,6 +30,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent.parent
 MODRINTH_API = "https://api.modrinth.com/v2"
 MODRINTH_SLUG = "projectbea"
+# this branch builds for one loader: it must not collide with the fabric release of the same version
+LOADER = "neoforge"
 GITHUB_REPO = "emqnuele/projectBEA"
 USER_AGENT = "emqnuele/projectbea/publish (github.com/emqnuele/projectBEA)"
 
@@ -107,21 +109,19 @@ def publish_modrinth(version: str, game_version: str, jar: Path, changelog: str,
         sys.exit("MODRINTH_TOKEN is not set.")
 
     project = modrinth_get(f"/project/{MODRINTH_SLUG}")
+    number = f"{version}-{LOADER}"
     existing = {v["version_number"] for v in modrinth_get(f"/project/{MODRINTH_SLUG}/version")}
-    if version in existing:
-        sys.exit(f"Modrinth already has version {version}. Bump mod_version in gradle.properties.")
-
-    # asked for rather than hardcoded: an id in a constant is an id that rots
-    fabric_api = modrinth_get("/project/fabric-api")["id"]
+    if number in existing:
+        sys.exit(f"Modrinth already has version {number}. Bump mod_version in gradle.properties.")
 
     payload = {
-        "name": f"BeaCraft {version}",
-        "version_number": version,
+        "name": f"BeaCraft {version} ({LOADER})",
+        "version_number": number,
         "changelog": changelog,
-        "dependencies": [{"project_id": fabric_api, "dependency_type": "required"}],
+        "dependencies": [],
         "game_versions": [game_version],
         "version_type": version_type,
-        "loaders": ["fabric"],
+        "loaders": [LOADER],
         "featured": True,
         "project_id": project["id"],
         "file_parts": ["file"],
@@ -179,19 +179,19 @@ def fix_legacy_game_versions(game_version: str, dry_run: bool) -> None:
 # --- github -----------------------------------------------------------------
 
 def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bool) -> None:
-    tag = f"mc-mod-v{version}"
+    tag = f"mc-mod-v{version}-{LOADER}"
     existing = subprocess.run(["gh", "release", "view", tag, "-R", GITHUB_REPO],
                               capture_output=True, text=True)
     if existing.returncode == 0:
         sys.exit(f"GitHub already has release {tag}.")
 
-    notes = ROOT / "build" / f"release-notes-{version}.md"
+    notes = ROOT / "build" / f"release-notes-{version}-{LOADER}.md"
     notes.parent.mkdir(parents=True, exist_ok=True)
     notes.write_text(changelog + "\n")
 
     command = [
         "gh", "release", "create", tag, "-R", GITHUB_REPO,
-        "--title", f"Minecraft Mod v{version}", "--notes-file", str(notes),
+        "--title", f"Minecraft Mod v{version} ({LOADER})", "--notes-file", str(notes),
         # latest on projectBEA is the app's release, never a jar
         "--latest=false",
         *[str(asset) for asset in assets],
@@ -224,8 +224,8 @@ def main() -> None:
     version = props["mod_version"]
     game_version = props["minecraft_version"]
 
-    jar = ROOT / "build" / "libs" / f"beacraft-{version}.jar"
-    sources = ROOT / "build" / "libs" / f"beacraft-{version}-sources.jar"
+    jar = ROOT / "build" / "libs" / f"beacraft-{LOADER}-{version}.jar"
+    sources = ROOT / "build" / "libs" / f"beacraft-{LOADER}-{version}-sources.jar"
     if not jar.exists():
         sys.exit(f"No {jar.relative_to(ROOT)}. Run: make build")
 

@@ -1,7 +1,12 @@
 pluginManagement {
     repositories {
-        maven { url "https://maven.fabricmc.net/" }
         gradlePluginPortal()
     }
 }
+
+plugins {
+    // moddevgradle runs some of its own tools on a jdk 21: this fetches one when the machine has none
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
 rootProject.name = "beacraft"

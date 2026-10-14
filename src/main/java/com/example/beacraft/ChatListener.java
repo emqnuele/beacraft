@@ -3,12 +3,14 @@ package com.example.beacraft;
 import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
 
-import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
+import net.neoforged.neoforge.common.NeoForge;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Bea's ears in game.
@@ -33,19 +35,35 @@ public final class ChatListener {
     private static boolean rosterPrimed = false;
 
     public static void register() {
-        ClientReceiveMessageEvents.CHAT.register((message, signedMessage, sender, params, timestamp) -> {
-            broadcastChat("player", sender, message.getString());
+        NeoForge.EVENT_BUS.addListener(ClientChatReceivedEvent.Player.class, event -> {
+            broadcastChat("player", profileOf(event), event.getMessage().getString());
         });
 
         // System lines: joins, leaves, deaths, /me. `overlay` is the action bar,
         // which is UI feedback and not something anybody said.
-        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            if (overlay)
+        NeoForge.EVENT_BUS.addListener(ClientChatReceivedEvent.System.class, event -> {
+            if (event.isOverlay())
                 return;
-            broadcastChat("system", null, message.getString());
+            broadcastChat("system", null, event.getMessage().getString());
         });
 
         BeaCraftMod.LOGGER.info("ChatListener registered: Bea can hear in-game chat.");
+    }
+
+    /**
+     * The speaker's profile, from the tab list: the event only carries the uuid.
+     *
+     * A speaker who is not on the tab list (a proxy relaying chat) keeps the uuid,
+     * which is the identity, and gets the name the chat line was drawn with.
+     */
+    private static GameProfile profileOf(ClientChatReceivedEvent event) {
+        UUID id = event.getSender();
+        var connection = Minecraft.getInstance().getConnection();
+        PlayerInfo info = connection == null ? null : connection.getPlayerInfo(id);
+        if (info != null && info.getProfile() != null)
+            return info.getProfile();
+        var bound = event.getBoundChatType();
+        return new GameProfile(id, bound == null ? "" : bound.name().getString());
     }
 
     private static void broadcastChat(String kind, GameProfile sender, String text) {

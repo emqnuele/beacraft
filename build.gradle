@@ -1,10 +1,11 @@
 plugins {
-	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	id 'java-library'
 	id 'maven-publish'
+	id 'net.neoforged.moddev' version "${moddev_version}"
 }
 
 version = project.mod_version
-group = project.maven_group
+group = project.mod_group_id
 
 base {
 	archivesName = project.archives_base_name
@@ -14,48 +15,68 @@ repositories {
 	mavenCentral()
 }
 
-loom {
-	accessWidenerPath = file("src/main/resources/beacraft.accesswidener")
+java.toolchain.languageVersion = JavaLanguageVersion.of(project.java_version.toInteger())
+
+neoForge {
+	version = project.neo_version
+
+	runs {
+		client {
+			client()
+		}
+	}
+
+	mods {
+		"${project.mod_id}" {
+			sourceSet(sourceSets.main)
+		}
+	}
 }
 
-dependencies {
-	// no mappings line: from 26.x there is no yarn, loom uses the official ones
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+// the tests use minecraft's math and block types without starting the game
+neoForge.addModdingDependenciesTo(sourceSets.test)
 
+dependencies {
 	// Baritone is optional at runtime and never shipped: compileOnly means the
 	// API is here to compile against and nothing of it ends up in our jar.
 	// Rebuild the jar with: make baritone-api
 	compileOnly files("libs/baritone-api-${project.minecraft_version}.jar")
 
-	// WebSocket Library
+	// WebSocket Library, nested in our jar the way neoforge wants a plain library shipped
 	implementation "org.java-websocket:Java-WebSocket:1.5.4"
-	include "org.java-websocket:Java-WebSocket:1.5.4"
+	jarJar("org.java-websocket:Java-WebSocket") {
+		version {
+			strictly "[1.5.4,1.6)"
+			prefer "1.5.4"
+		}
+	}
 
 	testImplementation platform("org.junit:junit-bom:5.11.3")
 	testImplementation "org.junit.jupiter:junit-jupiter"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 }
 
-processResources {
-	inputs.property "version", project.version
-	inputs.property "minecraft_version", project.minecraft_version
-	inputs.property "loader_version", project.loader_version
+// fills the placeholders of src/main/templates into the mods.toml
+def generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+	def replaceProperties = [
+			minecraft_version      : project.minecraft_version,
+			minecraft_version_range: project.minecraft_version_range,
+			neo_version            : project.neo_version,
+			mod_id                 : project.mod_id,
+			mod_version            : project.mod_version,
+	]
+	inputs.properties replaceProperties
 	filteringCharset "UTF-8"
-
-	filesMatching("fabric.mod.json") {
-		expand "version": project.version,
-				"minecraft_version": project.minecraft_version,
-				"loader_version": project.loader_version
-	}
+	expand replaceProperties
+	from "src/main/templates"
+	into "build/generated/sources/modMetadata"
 }
-
-def targetJavaVersion = project.java_version.toInteger()
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
 
 tasks.withType(JavaCompile).configureEach {
 	it.options.encoding = "UTF-8"
-	it.options.release.set(targetJavaVersion)
+	it.options.release.set(project.java_version.toInteger())
 	it.options.compilerArgs << "-Xmaxerrs" << "500"
 }
 
@@ -74,10 +95,6 @@ tasks.named('test', Test) {
 }
 
 java {
-	def javaVersion = JavaVersion.toVersion(targetJavaVersion)
-	if (JavaVersion.current() < javaVersion) {
-		toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
-	}
 	withSourcesJar()
 }
 

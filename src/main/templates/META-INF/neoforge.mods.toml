@@ -1,0 +1,36 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+issueTrackerURL="https://github.com/emqnuele"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="BeaCraft Client Agent"
+authors="emqnuele"
+iconFile="assets/beacraft/icon.png"
+displayURL="https://github.com/emqnuele"
+description='''
+WebSocket-driven AI agent controller for Minecraft (NeoForge ${minecraft_version}).
+'''
+
+[[dependencies.${mod_id}]]
+    modId="neoforge"
+    type="required"
+    versionRange="[${neo_version},)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft"
+    type="required"
+    versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.${mod_id}]]
+    modId="baritone"
+    type="optional"
+    versionRange="[0,)"
+    ordering="NONE"
+    side="CLIENT"

@@ -3,7 +3,7 @@ package com.example.beacraft;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
-import net.fabricmc.loader.api.FabricLoader;
+import net.minecraftforge.fml.loading.FMLPaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -117,7 +117,7 @@ public final class BeaCraftConfig {
     }
 
     public static BeaCraftConfig load() {
-        Path path = FabricLoader.getInstance().getConfigDir().resolve("beacraft.json");
+        Path path = FMLPaths.CONFIGDIR.get().resolve("beacraft.json");
         String host = DEFAULT_HOST;
         int port = DEFAULT_PORT;
         String baritoneMode = DEFAULT_BARITONE_MODE;

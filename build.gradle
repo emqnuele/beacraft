@@ -1,61 +1,96 @@
 plugins {
-	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	id 'java-library'
 	id 'maven-publish'
+	id 'net.minecraftforge.gradle' version '[7.0.29,8)'
+	id 'net.minecraftforge.jarjar' version '0.2.3'
 }
 
 version = project.mod_version
-group = project.maven_group
+group = project.mod_group_id
 
 base {
 	archivesName = project.archives_base_name
 }
 
+java.toolchain.languageVersion = JavaLanguageVersion.of(project.java_version.toInteger())
+
+minecraft {
+	// finds META-INF/accesstransformer.cfg in the source sets
+	accessTransformer = true
+
+	runs {
+		configureEach {
+			workingDir.convention layout.projectDirectory.dir('run')
+			// glfw on macos only works on the first thread of the process
+			if (org.gradle.internal.os.OperatingSystem.current().isMacOsX()) {
+				jvmArgs '-XstartOnFirstThread'
+			}
+		}
+		register('client')
+	}
+}
+
 repositories {
+	minecraft.mavenizer(it)
+	maven fg.forgeMaven
+	maven fg.minecraftLibsMaven
 	mavenCentral()
 }
 
-loom {
-	accessWidenerPath = file("src/main/resources/beacraft.accesswidener")
+// the jar that ships is the one with the websocket library nested inside
+jarJar.register()
+
+tasks.named('jar') {
+	archiveClassifier = 'slim'
+}
+tasks.named('jarJar') {
+	archiveClassifier = null
+}
+tasks.named('assemble') {
+	dependsOn tasks.named('jarJar')
 }
 
 dependencies {
-	// no mappings line: from 26.x there is no yarn, loom uses the official ones
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+	implementation minecraft.dependency("net.minecraftforge:forge:${project.minecraft_version}-${project.forge_version}")
+	annotationProcessor "net.minecraftforge:eventbus-validator:${project.eventbus_version}"
 
 	// Baritone is optional at runtime and never shipped: compileOnly means the
 	// API is here to compile against and nothing of it ends up in our jar.
 	// Rebuild the jar with: make baritone-api
 	compileOnly files("libs/baritone-api-${project.minecraft_version}.jar")
 
-	// WebSocket Library
+	// WebSocket Library, nested in our jar the way forge wants a plain library shipped
 	implementation "org.java-websocket:Java-WebSocket:1.5.4"
-	include "org.java-websocket:Java-WebSocket:1.5.4"
+	jarJar("org.java-websocket:Java-WebSocket:1.5.4") {
+		jarJar.configure(it) {
+			version = "1.5.4"
+		}
+	}
 
 	testImplementation platform("org.junit:junit-bom:5.11.3")
 	testImplementation "org.junit.jupiter:junit-jupiter"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 }
 
+// fills the placeholders of the mods.toml
 processResources {
-	inputs.property "version", project.version
-	inputs.property "minecraft_version", project.minecraft_version
-	inputs.property "loader_version", project.loader_version
+	def replaceProperties = [
+			minecraft_version      : project.minecraft_version,
+			minecraft_version_range: project.minecraft_version_range,
+			forge_version          : project.forge_version,
+			mod_id                 : project.mod_id,
+			mod_version            : project.mod_version,
+	]
+	inputs.properties replaceProperties
 	filteringCharset "UTF-8"
-
-	filesMatching("fabric.mod.json") {
-		expand "version": project.version,
-				"minecraft_version": project.minecraft_version,
-				"loader_version": project.loader_version
+	filesMatching("META-INF/mods.toml") {
+		expand replaceProperties
 	}
 }
 
-def targetJavaVersion = project.java_version.toInteger()
-
 tasks.withType(JavaCompile).configureEach {
 	it.options.encoding = "UTF-8"
-	it.options.release.set(targetJavaVersion)
+	it.options.release.set(project.java_version.toInteger())
 	it.options.compilerArgs << "-Xmaxerrs" << "500"
 }
 
@@ -74,10 +109,6 @@ tasks.named('test', Test) {
 }
 
 java {
-	def javaVersion = JavaVersion.toVersion(targetJavaVersion)
-	if (JavaVersion.current() < javaVersion) {
-		toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
-	}
 	withSourcesJar()
 }
 

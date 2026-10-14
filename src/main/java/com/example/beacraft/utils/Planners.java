@@ -1,6 +1,6 @@
 package com.example.beacraft.utils;
 
-import net.fabricmc.loader.api.FabricLoader;
+import net.minecraftforge.fml.ModList;
 import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +55,7 @@ public final class Planners {
 
     /** Whether the Baritone mod is installed at all. */
     public static boolean baritoneInstalled() {
-        return FabricLoader.getInstance().isModLoaded(BARITONE_MOD_ID);
+        return ModList.isLoaded(BARITONE_MOD_ID);
     }
 
     /** Whether Baritone is installed, wanted, and has not failed us. */

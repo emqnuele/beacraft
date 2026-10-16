@@ -1,12 +1,12 @@
 # BeaCraft
 
-NeoForge client mod for Minecraft `26.2` that exposes a local WebSocket server
+NeoForge client mod for Minecraft `1.21.1` that exposes a local WebSocket server
 and executes AI-driven actions ("skills") in game — a WebSocket-driven agent
 controller.
 
 - **Author:** `emqnuele`
 - **Version:** `3.0.0`
-- **Minecraft:** `26.2` · **Loader:** NeoForge `26.2.0.90` · **Java:** `25`
+- **Minecraft:** `1.21.1` · **Loader:** NeoForge `21.1.x` · **Java:** `21`
 
 ## Quick start
 
@@ -118,7 +118,7 @@ stay comfortably apart. Rebuild that jar with `make baritone-api`.
 
 ## Install
 
-Install [NeoForge](https://neoforged.net/) `26.2.0.90` or newer for Minecraft `26.2`
+Install [NeoForge](https://neoforged.net/) `21.1.0` or newer for Minecraft `1.21.1`
 and drop the jar in the `mods` folder. The mod is client only. It widens a few
 Minecraft members with an access transformer (`META-INF/accesstransformer.cfg`)
 and nests its WebSocket library in the jar, so there is nothing else to install.

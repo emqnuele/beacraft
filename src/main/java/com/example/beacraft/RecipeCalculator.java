@@ -7,26 +7,19 @@ import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.util.context.ContextMap;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.CraftingRecipe;
 import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.item.crafting.display.RecipeDisplay;
-import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
-import net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay;
-import net.minecraft.world.item.crafting.display.ShapelessCraftingRecipeDisplay;
-import net.minecraft.world.item.crafting.display.SlotDisplayContext;
+import net.minecraft.world.item.crafting.RecipeHolder;
 
 /**
  * What the player could make right now.
  *
- * <p>The client no longer holds the recipe set — since the recipe book was
- * rebuilt around displays, it holds what the server told it about, which is
- * exactly the recipes this player has unlocked. That is the right set to answer
- * from anyway: it never claims something the server would refuse.
+ * <p>The client's recipe book lists every recipe the server synced, unlocked or
+ * not, so each one is checked against the player's own book: only what she has
+ * unlocked is offered, and it never claims something the server would refuse.
  */
 public class RecipeCalculator {
 
@@ -41,12 +34,14 @@ public class RecipeCalculator {
         }
 
         Map<String, Integer> available = getAvailableItems(player.getInventory());
-        ContextMap context = SlotDisplayContext.fromLevel(client.level);
 
         for (RecipeCollection collection : player.getRecipeBook().getCollections()) {
-            for (RecipeDisplayEntry entry : collection.getRecipes()) {
-                List<Ingredient> requirements = entry.craftingRequirements().orElse(null);
-                if (requirements == null || requirements.isEmpty() || !fits(entry, gridWidth, gridHeight)) {
+            for (RecipeHolder<?> entry : collection.getRecipes()) {
+                if (!isUnlockedCrafting(player, entry)) {
+                    continue;
+                }
+                List<Ingredient> requirements = requirementsOf(entry);
+                if (requirements.isEmpty() || !fits(entry, gridWidth, gridHeight)) {
                     continue;
                 }
 
@@ -55,11 +50,10 @@ public class RecipeCalculator {
                     continue;
                 }
 
-                for (ItemStack result : entry.resultItems(context)) {
-                    if (!result.isEmpty()) {
-                        results.add(new CraftableResult(
-                                BuiltInRegistries.ITEM.getKey(result.getItem()).toString(), batches));
-                    }
+                ItemStack result = entry.value().getResultItem(client.level.registryAccess());
+                if (!result.isEmpty()) {
+                    results.add(new CraftableResult(
+                            BuiltInRegistries.ITEM.getKey(result.getItem()).toString(), batches));
                 }
             }
         }
@@ -67,19 +61,28 @@ public class RecipeCalculator {
         return mergeResults(results);
     }
 
+    /** A crafting recipe the player has unlocked: smelting and the like are not a grid's business. */
+    public static boolean isUnlockedCrafting(LocalPlayer player, RecipeHolder<?> entry) {
+        return entry.value() instanceof CraftingRecipe && player.getRecipeBook().contains(entry);
+    }
+
+    /** The ingredients that need something in a slot; a shaped recipe's gaps are not requirements. */
+    public static List<Ingredient> requirementsOf(RecipeHolder<?> entry) {
+        List<Ingredient> out = new ArrayList<>();
+        for (Ingredient ingredient : entry.value().getIngredients()) {
+            if (!ingredient.isEmpty()) {
+                out.add(ingredient);
+            }
+        }
+        return out;
+    }
+
     /**
      * Whether a recipe fits a grid. A shaped recipe fits by its pattern, not by how
      * many ingredients it has: a slab is three planks in a row, which no 2x2 holds.
      */
-    public static boolean fits(RecipeDisplayEntry entry, int gridWidth, int gridHeight) {
-        RecipeDisplay display = entry.display();
-        if (display instanceof ShapedCraftingRecipeDisplay shaped) {
-            return shaped.width() <= gridWidth && shaped.height() <= gridHeight;
-        }
-        if (display instanceof ShapelessCraftingRecipeDisplay shapeless) {
-            return shapeless.ingredients().size() <= gridWidth * gridHeight;
-        }
-        return entry.craftingRequirements().map(List::size).orElse(0) <= gridWidth * gridHeight;
+    public static boolean fits(RecipeHolder<?> entry, int gridWidth, int gridHeight) {
+        return entry.value().canCraftInDimensions(gridWidth, gridHeight);
     }
 
     public static Map<String, Integer> getAvailableItems(Inventory inv) {
@@ -112,8 +115,8 @@ public class RecipeCalculator {
                 continue;
             }
             String taken = null;
-            for (Holder<Item> candidate : ingredient.items().toList()) {
-                String id = BuiltInRegistries.ITEM.getKey(candidate.value()).toString();
+            for (ItemStack candidate : ingredient.getItems()) {
+                String id = BuiltInRegistries.ITEM.getKey(candidate.getItem()).toString();
                 if (attempt.getOrDefault(id, 0) > 0) {
                     taken = id;
                     break;

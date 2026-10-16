@@ -3,7 +3,7 @@ package com.example.beacraft.utils;
 import com.example.beacraft.BeaCraftConfig;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
@@ -115,7 +115,7 @@ public final class MinecraftWorldOracle implements WorldOracle {
             for (Block b : BuiltInRegistries.BLOCK) {
                 BlockState s = b.defaultBlockState();
                 String id = BuiltInRegistries.BLOCK.getKey(b).getPath();
-                if (rules.protects(id, tag -> s.is(TagKey.create(Registries.BLOCK, Identifier.parse(tag))))) {
+                if (rules.protects(id, tag -> s.is(TagKey.create(Registries.BLOCK, ResourceLocation.parse(tag))))) {
                     out.add(b);
                 }
             }

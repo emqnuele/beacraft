@@ -1,4 +1,4 @@
-# BeaCraft — NeoForge 26.2 mod build env
+# BeaCraft — NeoForge 1.21.1 mod build env
 # portable, self-contained: java lives in ./.jdk, nothing touches the global OS
 
 .ONESHELL:

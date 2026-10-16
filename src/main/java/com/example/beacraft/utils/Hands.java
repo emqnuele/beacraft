@@ -3,7 +3,7 @@ package com.example.beacraft.utils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -17,7 +17,7 @@ public final class Hands {
 
     // weakest first: the first one that harvests a block names the least it takes
     private static final Item[][] LADDERS = {
-            { Items.WOODEN_PICKAXE, Items.STONE_PICKAXE, Items.COPPER_PICKAXE, Items.IRON_PICKAXE,
+            { Items.WOODEN_PICKAXE, Items.STONE_PICKAXE, Items.IRON_PICKAXE,
                     Items.DIAMOND_PICKAXE, Items.NETHERITE_PICKAXE },
             { Items.WOODEN_AXE, Items.STONE_AXE, Items.IRON_AXE, Items.DIAMOND_AXE },
             { Items.WOODEN_SHOVEL, Items.STONE_SHOVEL, Items.IRON_SHOVEL, Items.DIAMOND_SHOVEL },
@@ -99,11 +99,11 @@ public final class Hands {
             return false;
         }
         if (slot < 9) {
-            inv.setSelectedSlot(slot);
+            inv.selected = slot;
             return false;
         }
-        client.gameMode.handleContainerInput(client.player.inventoryMenu.containerId, slot, inv.getSelectedSlot(),
-                ContainerInput.SWAP, client.player);
+        client.gameMode.handleInventoryMouseClick(client.player.inventoryMenu.containerId, slot, inv.selected,
+                ClickType.SWAP, client.player);
         return true;
     }
 

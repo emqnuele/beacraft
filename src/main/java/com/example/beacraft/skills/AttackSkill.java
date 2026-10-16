@@ -14,12 +14,12 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.EquipmentSlotGroup;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
-import net.minecraft.world.item.equipment.Equippable;
+import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -295,7 +295,7 @@ public class AttackSkill implements Skill {
         // enough
         if (client.player.isUsingItem()) {
             // Check if what we are using is actually food/healing
-            ItemStack using = client.player.getActiveItem();
+            ItemStack using = client.player.getUseItem();
             if (using.getItem().components().toString().contains("food") || using.getItem() == Items.GOLDEN_APPLE
                     || using.getItem() == Items.ENCHANTED_GOLDEN_APPLE) {
                 // Optimization: If health is full and saturation good, maybe stop?
@@ -324,7 +324,7 @@ public class AttackSkill implements Skill {
             int foodSlot = findBestHealingItem(client.player);
             if (foodSlot != -1) {
                 // Select and Start Eating
-                client.player.getInventory().setSelectedSlot(foodSlot);
+                client.player.getInventory().selected = foodSlot;
 
                 // Stop movement to focus on eating (and avoid cancelling by sprint)
                 client.options.keyUp.setDown(false);
@@ -351,8 +351,8 @@ public class AttackSkill implements Skill {
         // For MVP refinement, let's just prioritize Sword heavily.
 
         int bestWeaponSlot = findBestWeapon(client.player);
-        if (bestWeaponSlot != -1 && client.player.getInventory().getSelectedSlot() != bestWeaponSlot) {
-            client.player.getInventory().setSelectedSlot(bestWeaponSlot);
+        if (bestWeaponSlot != -1 && client.player.getInventory().selected != bestWeaponSlot) {
+            client.player.getInventory().selected = bestWeaponSlot;
         }
 
         // Off InteractionHand: Shield logic
@@ -391,14 +391,14 @@ public class AttackSkill implements Skill {
 
                     if (client.player.inventoryMenu != null) {
                         int syncId = client.player.inventoryMenu.containerId;
-                        client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
+                        client.gameMode.handleInventoryMouseClick(syncId, handlerSlot, 0, ClickType.PICKUP,
                                 client.player);
-                        client.gameMode.handleContainerInput(syncId, 45, 0, ContainerInput.PICKUP, client.player); // 45
+                        client.gameMode.handleInventoryMouseClick(syncId, 45, 0, ClickType.PICKUP, client.player); // 45
                                                                                                                   // is
                                                                                                                   // offhand
                         // If cursor has item (what was in offhand), put it back
                         if (!client.player.inventoryMenu.getCarried().isEmpty()) {
-                            client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
+                            client.gameMode.handleInventoryMouseClick(syncId, handlerSlot, 0, ClickType.PICKUP,
                                     client.player);
                         }
                     }
@@ -540,11 +540,11 @@ public class AttackSkill implements Skill {
                     if (shieldSlot != -1) {
                         // Swap logic
                         int handlerSlot = (shieldSlot < 9) ? 36 + shieldSlot : shieldSlot;
-                        client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
+                        client.gameMode.handleInventoryMouseClick(syncId, handlerSlot, 0, ClickType.PICKUP,
                                 client.player);
-                        client.gameMode.handleContainerInput(syncId, 45, 0, ContainerInput.PICKUP, client.player);
+                        client.gameMode.handleInventoryMouseClick(syncId, 45, 0, ClickType.PICKUP, client.player);
                         if (!client.player.inventoryMenu.getCarried().isEmpty()) {
-                            client.gameMode.handleContainerInput(syncId, handlerSlot, 0, ContainerInput.PICKUP,
+                            client.gameMode.handleInventoryMouseClick(syncId, handlerSlot, 0, ClickType.PICKUP,
                                     client.player);
                         }
                         LOGGER.info("Setup: Equipped Shield");
@@ -580,7 +580,7 @@ public class AttackSkill implements Skill {
                 if (bestSlotInv != -1 && bestSlotInv >= 9) {
                     LOGGER.info("Found best weapon in main inventory (Slot " + bestSlotInv + "). Moving to Hotbar.");
                     // Swap with current selected slot (0-8)
-                    int currentHotbarInvIndex = client.player.getInventory().getSelectedSlot();
+                    int currentHotbarInvIndex = client.player.getInventory().selected;
 
                     // Convert to AbstractContainerMenu slots for clickSlot
                     // Inv 0-8 -> 36-44
@@ -589,12 +589,12 @@ public class AttackSkill implements Skill {
                     int sourceHandlerSlot = bestSlotInv; // 9-35 maps 1:1
                     int targetHandlerSlot = 36 + currentHotbarInvIndex;
 
-                    client.gameMode.handleContainerInput(syncId, sourceHandlerSlot, 0, ContainerInput.PICKUP,
+                    client.gameMode.handleInventoryMouseClick(syncId, sourceHandlerSlot, 0, ClickType.PICKUP,
                             client.player);
-                    client.gameMode.handleContainerInput(syncId, targetHandlerSlot, 0, ContainerInput.PICKUP,
+                    client.gameMode.handleInventoryMouseClick(syncId, targetHandlerSlot, 0, ClickType.PICKUP,
                             client.player);
                     if (!client.player.inventoryMenu.getCarried().isEmpty()) {
-                        client.gameMode.handleContainerInput(syncId, sourceHandlerSlot, 0, ContainerInput.PICKUP,
+                        client.gameMode.handleInventoryMouseClick(syncId, sourceHandlerSlot, 0, ClickType.PICKUP,
                                 client.player);
                     }
                 }
@@ -637,8 +637,7 @@ public class AttackSkill implements Skill {
 
     /** Which armour slot this piece belongs in, or null if it is not armour. */
     private static EquipmentSlot armourSlotOf(ItemStack stack) {
-        Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
-        return equippable == null ? null : equippable.slot();
+        return stack.getItem() instanceof ArmorItem armour ? armour.getEquipmentSlot() : null;
     }
 
     private void equipBestArmor(Minecraft client, EquipmentSlot slot, int armorSlotId, int syncId) {
@@ -665,11 +664,11 @@ public class AttackSkill implements Skill {
         // 3. Swap if better found
         if (bestSlot != -1) {
             LOGGER.info("Equipping better armor for slot " + armorSlotId + " from " + bestSlot);
-            client.gameMode.handleContainerInput(syncId, bestSlot, 0, ContainerInput.PICKUP, client.player);
-            client.gameMode.handleContainerInput(syncId, armorSlotId, 0, ContainerInput.PICKUP, client.player);
+            client.gameMode.handleInventoryMouseClick(syncId, bestSlot, 0, ClickType.PICKUP, client.player);
+            client.gameMode.handleInventoryMouseClick(syncId, armorSlotId, 0, ClickType.PICKUP, client.player);
             // Put back old armor (now on cursor) into the inventory slot source
             if (!client.player.inventoryMenu.getCarried().isEmpty()) {
-                client.gameMode.handleContainerInput(syncId, bestSlot, 0, ContainerInput.PICKUP, client.player);
+                client.gameMode.handleInventoryMouseClick(syncId, bestSlot, 0, ClickType.PICKUP, client.player);
             }
         }
     }

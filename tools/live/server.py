@@ -59,19 +59,31 @@ rcon.password=beatest
 # an op who never joins, so that Bea, who is not one, is refused like any player would be
 OP = "Marco"
 
-# 26.x renamed the gamerules: the camelCase ones are rejected
-SETUP = [
+# 26.x renamed the gamerules and rejects the camelCase ones; before that only the camelCase ones exist
+GAMERULES_26 = [
     "gamerule advance_time false",
     "gamerule spawn_mobs false",
     "gamerule spawn_monsters false",
     "gamerule advance_weather false",
     "gamerule keep_inventory true",
+]
+GAMERULES_OLD = [
+    "gamerule doDaylightCycle false",
+    "gamerule doMobSpawning false",
+    "gamerule doWeatherCycle false",
+    "gamerule keepInventory true",
+]
+SETUP = [
     "time set noon",
     "weather clear",
     # spawn protection is on (4 blocks) but away from where the scenarios play; a scenario
     # that wants the server to refuse her moves the spawn onto its own cells, then back
     f"setworldspawn {SPAWN[0]} {SPAWN[1]} {SPAWN[2]}",
 ]
+
+
+def gamerules(version: str) -> list[str]:
+    return GAMERULES_26 if int(version.split(".")[0]) >= 26 else GAMERULES_OLD
 
 
 def minecraft_version() -> str:
@@ -134,7 +146,7 @@ def set_up_world() -> None:
                 print(">> rcon never came up: the world is not configured", flush=True)
                 return
             time.sleep(1)
-    for command in SETUP:
+    for command in gamerules(minecraft_version()) + SETUP:
         r.cmd(command)
     r.close()
     print(f">> world configured: flat, no mobs, noon, spawn at {SPAWN}, rcon on 25575", flush=True)

@@ -1,7 +1,7 @@
 package com.example.beacraft.utils;
 
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -35,7 +35,7 @@ public final class SmartBlockMatcher {
             return s -> false;
         }
         String q = BlockQuery.normalize(query);
-        Identifier asked = Identifier.tryParse(q);
+        ResourceLocation asked = ResourceLocation.tryParse(q);
         switch (BlockQuery.mode(q, asked != null && BuiltInRegistries.BLOCK.containsKey(asked))) {
             case EXACT:
                 return blocksWhere(path -> BlockQuery.exact(path, q));

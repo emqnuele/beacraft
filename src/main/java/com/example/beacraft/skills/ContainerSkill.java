@@ -10,7 +10,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.ChestMenu;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.ItemStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -195,7 +195,7 @@ public class ContainerSkill implements Skill {
         int from = source;
         if (left >= s.getCount()) {
             hand.then(() -> {
-                client.gameMode.handleContainerInput(menu.containerId, from, 0, ContainerInput.QUICK_MOVE,
+                client.gameMode.handleInventoryMouseClick(menu.containerId, from, 0, ClickType.QUICK_MOVE,
                         client.player);
                 return true;
             });
@@ -254,7 +254,7 @@ public class ContainerSkill implements Skill {
     }
 
     private static boolean click(Minecraft client, ChestMenu menu, int slot, int button) {
-        client.gameMode.handleContainerInput(menu.containerId, slot, button, ContainerInput.PICKUP, client.player);
+        client.gameMode.handleInventoryMouseClick(menu.containerId, slot, button, ClickType.PICKUP, client.player);
         return true;
     }
 

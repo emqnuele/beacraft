@@ -98,7 +98,7 @@ public class InteractBlockSkill implements Skill {
 
     private void approach(Minecraft client) {
         Hands.closeContainer(client);
-        if (client.player.isWithinBlockInteractionRange(target, 0.0)) {
+        if (client.player.canInteractWithBlock(target, 0.0)) {
             state = State.CLICK;
             return;
         }
@@ -126,7 +126,7 @@ public class InteractBlockSkill implements Skill {
     private void click(Minecraft client) {
         Vec3 eyes = client.player.getEyePosition();
         Vec3 centre = Vec3.atCenterOf(target);
-        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+        Direction face = Direction.getNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
         Vec3 hit = centre.add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
         // the head turns to it first; a hand does not pull a lever it is not looking at
         if (!Gaze.turnTo(client, hit) && ++aimTicks < MAX_AIM_TICKS) {

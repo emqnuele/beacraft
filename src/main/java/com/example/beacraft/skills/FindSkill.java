@@ -244,7 +244,7 @@ public class FindSkill implements Skill {
     }
 
     private void check(Minecraft client, BlockPos pos, List<BlockPos> hits) {
-        if (pos.getY() < client.level.getMinY() || pos.getY() > client.level.getMaxY()) {
+        if (pos.getY() < client.level.getMinBuildHeight() || pos.getY() > (client.level.getMaxBuildHeight() - 1)) {
             return;
         }
         BlockState s = client.level.getBlockState(pos);

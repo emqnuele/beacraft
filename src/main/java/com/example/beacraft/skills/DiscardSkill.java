@@ -7,7 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.inventory.InventoryMenu;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -84,7 +84,7 @@ public class DiscardSkill implements Skill {
 
                         LOGGER.info("Discarding " + (wholeStack ? "stack of " : "1 ") + id
                                 + " from slot " + i);
-                        client.gameMode.handleContainerInput(syncId, i, button, ContainerInput.THROW,
+                        client.gameMode.handleInventoryMouseClick(syncId, i, button, ClickType.THROW,
                                 client.player);
 
                         dropped += thrown;

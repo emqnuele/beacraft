@@ -9,6 +9,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,7 +78,7 @@ public class GoToSurfaceSkill implements Skill {
         List<Direction> around = dir != null ? List.of(dir) : Direction.Plane.HORIZONTAL.stream().toList();
         for (Direction d : around) {
             BlockPos n = feet.relative(d);
-            if (client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, n.getX(), n.getZ()) <= feet.getY()) {
+            if (groundHeight(client, n.getX(), n.getZ()) <= feet.getY()) {
                 return true;
             }
         }
@@ -123,6 +124,18 @@ public class GoToSurfaceSkill implements Skill {
         state = State.STEP;
     }
 
+    /**
+     * The first free cell above the ground of a column, leaves not counted. Built on MOTION_BLOCKING,
+     * the one the client keeps up to date: the no-leaves map is never refreshed there once she digs.
+     */
+    private static int groundHeight(Minecraft client, int x, int z) {
+        int y = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+        while (y > client.level.getMinBuildHeight() && client.level.getBlockState(new BlockPos(x, y - 1, z)).is(BlockTags.LEAVES)) {
+            y--;
+        }
+        return y;
+    }
+
     /** The nearest standable cell with open sky above it, in the columns around her. */
     private BlockPos nearestOpenGround(Minecraft client) {
         WorldOracle world = new MinecraftWorldOracle(client);
@@ -132,7 +145,7 @@ public class GoToSurfaceSkill implements Skill {
             for (int dz = -LOOK_AROUND; dz <= LOOK_AROUND; dz++) {
                 int x = feet.getX() + dx;
                 int z = feet.getZ() + dz;
-                BlockPos top = new BlockPos(x, client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+                BlockPos top = new BlockPos(x, groundHeight(client, x, z), z);
                 if (StandingSpots.standable(top, world) && (best == null || top.distSqr(feet) < best.distSqr(feet))) {
                     best = top;
                 }

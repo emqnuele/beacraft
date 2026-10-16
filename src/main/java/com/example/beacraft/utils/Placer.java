@@ -9,7 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Inventory;
@@ -222,7 +222,7 @@ public class Placer implements Skill {
         }
         List<Click> fromHere = new ArrayList<>();
         for (Click c : anywhere) {
-            if (client.player.isWithinBlockInteractionRange(c.support(), 0.0)) {
+            if (client.player.canInteractWithBlock(c.support(), 0.0)) {
                 fromHere.add(c);
             }
         }
@@ -239,9 +239,9 @@ public class Placer implements Skill {
 
     /** Which block this is, and that the state asked for is one it can have. */
     private boolean resolve(Minecraft client) {
-        Identifier id = Identifier.tryParse(spec.name());
+        ResourceLocation id = ResourceLocation.tryParse(spec.name());
         if (id != null && BuiltInRegistries.BLOCK.containsKey(id)) {
-            block = BuiltInRegistries.BLOCK.getValue(id);
+            block = BuiltInRegistries.BLOCK.get(id);
         } else if (Blueprint.WOODEN.contains(spec.name()) || spec.name().equals("bed")) {
             // a generic name from a template: whatever wood (or colour) she carries decides
             Inventory inv = client.player.getInventory();
@@ -602,14 +602,14 @@ public class Placer implements Skill {
     }
 
     private void aim(Minecraft client) {
-        slot = client.player.getInventory().getSelectedSlot();
+        slot = client.player.getInventory().selected;
         if (client.player.getInventory().getItem(slot).getItem() != block.asItem()) {
             state = State.CHECK; // the swap did not land: start over
             return;
         }
         chosen = null;
         for (Click c : clicks(client)) {
-            if (client.player.isWithinBlockInteractionRange(c.support(), 0.0)) {
+            if (client.player.canInteractWithBlock(c.support(), 0.0)) {
                 chosen = c;
                 break;
             }

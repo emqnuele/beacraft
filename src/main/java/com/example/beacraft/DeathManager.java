@@ -106,7 +106,7 @@ public class DeathManager {
     private static void snapshot(Minecraft client) {
         // 1. Position
         lastDeathPos = client.player.position();
-        String dimKey = client.level.dimension().identifier().toString();
+        String dimKey = client.level.dimension().location().toString();
         lastDimension = dimKey;
 
         // 2. Killer

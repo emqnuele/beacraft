@@ -516,7 +516,7 @@ public class MineSkill implements Skill {
     // --- helpers ----------------------------------------------------------------
 
     private static boolean inReach(Minecraft client, BlockPos pos) {
-        return client.player.isWithinBlockInteractionRange(pos, 0.0);
+        return client.player.canInteractWithBlock(pos, 0.0);
     }
 
     private void startBreaking(Minecraft client, BlockState here, Sight.View view) {

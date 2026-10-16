@@ -104,7 +104,7 @@ public final class Gaze {
             return;
         }
         boolean still = !allowed || amplitude <= 0.0f || client.level.getGameTime() == steadyTick
-                || client.gui.screen() != null;
+                || client.screen != null;
         float[] next = still ? new float[] {0.0f, 0.0f}
                 : sway(client.level.getGameTime() / 20.0, amplitude);
         if (next[0] == offsetYaw && next[1] == offsetPitch) {

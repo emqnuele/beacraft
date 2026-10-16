@@ -10,7 +10,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.inventory.InventoryMenu;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -109,12 +109,12 @@ public class EquipSkill implements Skill {
                 if (foundSlot >= 36 && foundSlot <= 44) {
                     int hotbarSlot = foundSlot - 36;
                     LOGGER.info("Item in hotbar (" + hotbarSlot + "). Switching selection.");
-                    client.player.getInventory().setSelectedSlot(hotbarSlot);
+                    client.player.getInventory().selected = hotbarSlot;
                     client.getConnection().send(new ServerboundSetCarriedItemPacket(hotbarSlot));
                     finished = true;
                 } else {
                     // In main inventory. Swap with current hotbar slot.
-                    int currentHotbarSlot = client.player.getInventory().getSelectedSlot();
+                    int currentHotbarSlot = client.player.getInventory().selected;
                     int targetSlot = 36 + currentHotbarSlot;
 
                     LOGGER.info("Swapping slot " + foundSlot + " with hotbar " + targetSlot);
@@ -129,7 +129,7 @@ public class EquipSkill implements Skill {
                 int from = foundSlot;
                 openInventory(client);
                 hand.then(() -> {
-                    client.gameMode.handleContainerInput(syncId, from, 0, ContainerInput.QUICK_MOVE, client.player);
+                    client.gameMode.handleInventoryMouseClick(syncId, from, 0, ClickType.QUICK_MOVE, client.player);
                     return true;
                 });
 
@@ -156,7 +156,7 @@ public class EquipSkill implements Skill {
 
     /** The inventory screen, open for the swap: the server needs no screen, whoever watches does. */
     private void openInventory(Minecraft client) {
-        client.setScreenAndShow(new InventoryScreen(client.player));
+        client.setScreen(new InventoryScreen(client.player));
         hand.opened();
         swapping = true;
         // a glance at where it went before the screen goes
@@ -168,18 +168,18 @@ public class EquipSkill implements Skill {
         int syncId = handler.containerId;
         openInventory(client);
         hand.then(() -> {
-            client.gameMode.handleContainerInput(syncId, from, 0, ContainerInput.PICKUP, client.player);
+            client.gameMode.handleInventoryMouseClick(syncId, from, 0, ClickType.PICKUP, client.player);
             return true;
         });
         hand.then(() -> {
-            client.gameMode.handleContainerInput(syncId, to, 0, ContainerInput.PICKUP, client.player);
+            client.gameMode.handleInventoryMouseClick(syncId, to, 0, ClickType.PICKUP, client.player);
             return true;
         });
         hand.then(() -> {
             if (handler.getCarried().isEmpty()) {
                 return false;
             }
-            client.gameMode.handleContainerInput(syncId, from, 0, ContainerInput.PICKUP, client.player);
+            client.gameMode.handleInventoryMouseClick(syncId, from, 0, ClickType.PICKUP, client.player);
             return true;
         });
     }

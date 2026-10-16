@@ -70,7 +70,7 @@ public class GameStateGatherer {
 
         // Inventory
         JsonObject inv = new JsonObject();
-        inv.addProperty("selected_slot", p.getInventory().getSelectedSlot());
+        inv.addProperty("selected_slot", p.getInventory().selected);
         inv.add("hand_main", itemStackToJson(p.getMainHandItem()));
         inv.add("hand_off", itemStackToJson(p.getOffhandItem()));
 
@@ -348,15 +348,21 @@ public class GameStateGatherer {
         return o;
     }
 
+    // read off the clock: the client's sky darkening lags a second behind a change of time
+    private static boolean isNight(net.minecraft.world.level.Level level) {
+        long t = Math.floorMod(level.getDayTime(), 24000L);
+        return !level.dimensionType().hasFixedTime() && t >= 13000L && t <= 23000L;
+    }
+
     /** Time, weather, light: what decides whether hostiles are about. */
     private static JsonObject captureWorld(Minecraft client, Player p) {
         var level = client.level;
         BlockPos feet = p.blockPosition();
         JsonObject w = new JsonObject();
-        w.addProperty("time_of_day", Math.floorMod(level.getOverworldClockTime(), 24000L));
-        w.addProperty("is_night", level.isDarkOutside());
-        w.addProperty("dimension", level.dimension().identifier().toString());
-        w.addProperty("biome", level.getBiome(feet).unwrapKey().map(k -> k.identifier().toString()).orElse("unknown"));
+        w.addProperty("time_of_day", Math.floorMod(level.getDayTime(), 24000L));
+        w.addProperty("is_night", isNight(level));
+        w.addProperty("dimension", level.dimension().location().toString());
+        w.addProperty("biome", level.getBiome(feet).unwrapKey().map(k -> k.location().toString()).orElse("unknown"));
         w.addProperty("raining", level.isRaining());
         w.addProperty("thundering", level.isThundering());
         // hostiles spawn where the block light is 0; the sky light is the rest of the brightness
@@ -468,11 +474,11 @@ public class GameStateGatherer {
             return players;
         for (PlayerInfo entry : client.getConnection().getOnlinePlayers()) {
             GameProfile profile = entry.getProfile();
-            if (profile == null || profile.id() == null)
+            if (profile == null || profile.getId() == null)
                 continue;
             JsonObject player = new JsonObject();
-            player.addProperty("uuid", profile.id().toString());
-            player.addProperty("name", profile.name());
+            player.addProperty("uuid", profile.getId().toString());
+            player.addProperty("name", profile.getName());
             players.add(player);
         }
         return players;

@@ -11,7 +11,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.inventory.InventoryMenu;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,22 +71,22 @@ public class EatSkill implements Skill {
                     // 36-44 is hotbar in AbstractContainerMenu
                     if (bestFoodSlot >= 36 && bestFoodSlot <= 44) {
                         int hotbarSlot = bestFoodSlot - 36;
-                        if (client.player.getInventory().getSelectedSlot() != hotbarSlot) {
-                            client.player.getInventory().setSelectedSlot(hotbarSlot);
+                        if (client.player.getInventory().selected != hotbarSlot) {
+                            client.player.getInventory().selected = hotbarSlot;
                             client.getConnection().send(new ServerboundSetCarriedItemPacket(hotbarSlot));
                         }
                     } else {
                         // Swap with current hotbar slot
-                        int currentHotbarSlot = client.player.getInventory().getSelectedSlot();
+                        int currentHotbarSlot = client.player.getInventory().selected;
                         int targetSlot = 36 + currentHotbarSlot;
                         int syncId = client.player.inventoryMenu.containerId;
 
-                        client.gameMode.handleContainerInput(syncId, bestFoodSlot, 0, ContainerInput.PICKUP,
+                        client.gameMode.handleInventoryMouseClick(syncId, bestFoodSlot, 0, ClickType.PICKUP,
                                 client.player);
-                        client.gameMode.handleContainerInput(syncId, targetSlot, 0, ContainerInput.PICKUP,
+                        client.gameMode.handleInventoryMouseClick(syncId, targetSlot, 0, ClickType.PICKUP,
                                 client.player);
                         if (!client.player.inventoryMenu.getCarried().isEmpty()) {
-                            client.gameMode.handleContainerInput(syncId, bestFoodSlot, 0, ContainerInput.PICKUP,
+                            client.gameMode.handleInventoryMouseClick(syncId, bestFoodSlot, 0, ClickType.PICKUP,
                                     client.player);
                         }
                     }

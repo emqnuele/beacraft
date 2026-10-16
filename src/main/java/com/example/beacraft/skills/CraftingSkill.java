@@ -12,17 +12,14 @@ import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
-import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
-import net.minecraft.world.item.crafting.display.SlotDisplayContext;
+import net.minecraft.world.item.crafting.RecipeHolder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -61,7 +58,7 @@ public class CraftingSkill implements Skill {
 
     private String query = "";
     private String item = "";
-    private RecipeDisplayEntry recipe;
+    private RecipeHolder<?> recipe;
     private int perCraft = 1;
     private int crafts;
     private int wanted;
@@ -94,7 +91,7 @@ public class CraftingSkill implements Skill {
         }
 
         Map<String, Integer> have = RecipeCalculator.getAvailableItems(client.player.getInventory());
-        List<RecipeDisplayEntry> candidates = recipesFor(client, query);
+        List<RecipeHolder<?>> candidates = recipesFor(client, query);
         if (candidates.isEmpty()) {
             finish(isItem(query) ? "FAILURE_NO_RECIPE" : "FAILURE_INVALID_ARGS", noRecipe(query));
             return;
@@ -177,7 +174,7 @@ public class CraftingSkill implements Skill {
     private void openGrid(Minecraft client) {
         Hands.closeContainer(client);
         // her own inventory is always open to the server; the screen is for whoever watches
-        client.setScreenAndShow(new InventoryScreen(client.player));
+        client.setScreen(new InventoryScreen(client.player));
         hand.opened();
         state = State.FILL;
     }
@@ -203,13 +200,13 @@ public class CraftingSkill implements Skill {
         if (batch == possible) {
             // everything she can make: one click with "as many as fit" does it
             hand.then(() -> {
-                client.gameMode.handlePlaceRecipe(id, recipe.id(), true);
+                client.gameMode.handlePlaceRecipe(id, recipe, true);
                 return true;
             });
         } else {
             for (int i = 0; i < batch; i++) {
                 hand.then(() -> {
-                    client.gameMode.handlePlaceRecipe(id, recipe.id(), false);
+                    client.gameMode.handlePlaceRecipe(id, recipe, false);
                     return true;
                 });
             }
@@ -234,7 +231,7 @@ public class CraftingSkill implements Skill {
             return;
         }
         hand.then(() -> {
-            client.gameMode.handleContainerInput(menu.containerId, 0, 0, ContainerInput.QUICK_MOVE, client.player);
+            client.gameMode.handleInventoryMouseClick(menu.containerId, 0, 0, ClickType.QUICK_MOVE, client.player);
             return true;
         });
         wait = SETTLE_TICKS;
@@ -272,7 +269,7 @@ public class CraftingSkill implements Skill {
         }
         hand.clear();
         // a glance at what came out before the screen goes
-        wait = client.gui.screen() != null ? Pace.linger() : 0;
+        wait = client.screen != null ? Pace.linger() : 0;
         state = State.CLOSE;
     }
 
@@ -330,13 +327,13 @@ public class CraftingSkill implements Skill {
     // --- the recipe book ------------------------------------------------------------------
 
     /** Every recipe she has unlocked whose result answers to the name she used. */
-    private static List<RecipeDisplayEntry> recipesFor(Minecraft client, String query) {
-        List<RecipeDisplayEntry> out = new ArrayList<>();
+    private static List<RecipeHolder<?>> recipesFor(Minecraft client, String query) {
+        List<RecipeHolder<?>> out = new ArrayList<>();
         for (RecipeCollection collection : client.player.getRecipeBook().getCollections()) {
-            for (RecipeDisplayEntry entry : collection.getRecipes()) {
+            for (RecipeHolder<?> entry : collection.getRecipes()) {
                 ItemStack res = resultOf(client, entry);
-                if (!res.isEmpty() && entry.craftingRequirements().isPresent()
-                        && ItemQuery.matches(Hands.id(res), query)) {
+                if (!res.isEmpty() && RecipeCalculator.isUnlockedCrafting(client.player, entry)
+                        && !requirementsOf(entry).isEmpty() && ItemQuery.matches(Hands.id(res), query)) {
                     out.add(entry);
                 }
             }
@@ -345,10 +342,10 @@ public class CraftingSkill implements Skill {
     }
 
     // one she can make now first, then one that needs no table, then the book's order
-    private static RecipeDisplayEntry pick(List<RecipeDisplayEntry> candidates, Map<String, Integer> have) {
-        RecipeDisplayEntry best = null;
+    private static RecipeHolder<?> pick(List<RecipeHolder<?>> candidates, Map<String, Integer> have) {
+        RecipeHolder<?> best = null;
         int bestRank = Integer.MAX_VALUE;
-        for (RecipeDisplayEntry e : candidates) {
+        for (RecipeHolder<?> e : candidates) {
             int rank = (RecipeCalculator.maxCraftable(requirementsOf(e), have) > 0 ? 0 : 2)
                     + (RecipeCalculator.fits(e, 2, 2) ? 0 : 1);
             if (rank < bestRank) {
@@ -359,21 +356,16 @@ public class CraftingSkill implements Skill {
         return best;
     }
 
-    private static ItemStack resultOf(Minecraft client, RecipeDisplayEntry entry) {
-        for (ItemStack stack : entry.resultItems(SlotDisplayContext.fromLevel(client.level))) {
-            if (!stack.isEmpty()) {
-                return stack;
-            }
-        }
-        return ItemStack.EMPTY;
+    private static ItemStack resultOf(Minecraft client, RecipeHolder<?> entry) {
+        return entry.value().getResultItem(client.level.registryAccess());
     }
 
-    private static List<Ingredient> requirementsOf(RecipeDisplayEntry entry) {
-        return entry.craftingRequirements().orElse(List.of());
+    private static List<Ingredient> requirementsOf(RecipeHolder<?> entry) {
+        return RecipeCalculator.requirementsOf(entry);
     }
 
     private static boolean isItem(String query) {
-        Identifier id = Identifier.tryParse("minecraft:" + ItemQuery.normalize(query));
+        ResourceLocation id = ResourceLocation.tryParse("minecraft:" + ItemQuery.normalize(query));
         return id != null && BuiltInRegistries.ITEM.containsKey(id);
     }
 
@@ -395,8 +387,8 @@ public class CraftingSkill implements Skill {
                 continue;
             }
             List<String> ids = new ArrayList<>();
-            for (Holder<Item> h : ing.items().toList()) {
-                ids.add(BuiltInRegistries.ITEM.getKey(h.value()).getPath());
+            for (ItemStack candidate : ing.getItems()) {
+                ids.add(BuiltInRegistries.ITEM.getKey(candidate.getItem()).getPath());
             }
             String name = nameOf(ids);
             need.merge(name, times, Integer::sum);

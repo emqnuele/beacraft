@@ -13,7 +13,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -266,17 +266,17 @@ public class BuildSkill implements Skill {
     }
 
     private static Direction directionTo(BlockPos from, BlockPos to) {
-        return Direction.getApproximateNearest(to.getX() - from.getX(), 0, to.getZ() - from.getZ());
+        return Direction.getNearest(to.getX() - from.getX(), 0, to.getZ() - from.getZ());
     }
 
     // block names to the items that place them: a wall torch is a torch in the hand
     private static Map<String, Integer> itemNames(Map<String, Integer> blocks) {
         Map<String, Integer> out = new TreeMap<>();
         for (Map.Entry<String, Integer> e : blocks.entrySet()) {
-            Identifier id = Identifier.tryParse(e.getKey());
+            ResourceLocation id = ResourceLocation.tryParse(e.getKey());
             String item = e.getKey();
             if (id != null && BuiltInRegistries.BLOCK.containsKey(id)) {
-                var asItem = BuiltInRegistries.BLOCK.getValue(id).asItem();
+                var asItem = BuiltInRegistries.BLOCK.get(id).asItem();
                 if (asItem != net.minecraft.world.item.Items.AIR) {
                     item = BuiltInRegistries.ITEM.getKey(asItem).getPath();
                 }
@@ -603,9 +603,9 @@ public class BuildSkill implements Skill {
         String best = null;
         int spare = 0;
         for (Map.Entry<String, Integer> e : Inventories.counts(client.player.getInventory()).entrySet()) {
-            Identifier id = Identifier.tryParse(e.getKey());
+            ResourceLocation id = ResourceLocation.tryParse(e.getKey());
             if (id == null || !BuiltInRegistries.ITEM.containsKey(id)
-                    || !(BuiltInRegistries.ITEM.getValue(id) instanceof net.minecraft.world.item.BlockItem bi)
+                    || !(BuiltInRegistries.ITEM.get(id) instanceof net.minecraft.world.item.BlockItem bi)
                     || !bi.getBlock().defaultBlockState().canOcclude()
                     || bi.getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
                 continue;

@@ -345,7 +345,7 @@ public final class Workstation {
     // --- getting to it --------------------------------------------------------------
 
     private void approach(Minecraft client) {
-        if (client.player.isWithinBlockInteractionRange(target, 0.0)) {
+        if (client.player.canInteractWithBlock(target, 0.0)) {
             clicks = 0;
             aimTicks = 0;
             state = State.AIMING;
@@ -394,7 +394,7 @@ public final class Workstation {
     private Direction faceTowards(Minecraft client) {
         Vec3 eyes = client.player.getEyePosition();
         Vec3 centre = Vec3.atCenterOf(target);
-        return Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+        return Direction.getNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
     }
 
     private Vec3 hitOn(Direction face) {

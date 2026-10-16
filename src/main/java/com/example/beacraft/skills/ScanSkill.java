@@ -108,7 +108,7 @@ public class ScanSkill implements Skill {
     }
 
     private void check(Minecraft client, BlockPos p) {
-        if (p.getY() < client.level.getMinY() || p.getY() > client.level.getMaxY()) {
+        if (p.getY() < client.level.getMinBuildHeight() || p.getY() > (client.level.getMaxBuildHeight() - 1)) {
             return;
         }
         if (wanted.test(client.level.getBlockState(p))) {

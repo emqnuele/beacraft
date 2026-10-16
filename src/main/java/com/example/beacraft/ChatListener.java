@@ -78,10 +78,10 @@ public final class ChatListener {
 
         if (sender != null) {
             JsonObject author = new JsonObject();
-            author.addProperty("uuid", sender.id().toString());
-            author.addProperty("name", sender.name());
+            author.addProperty("uuid", sender.getId().toString());
+            author.addProperty("name", sender.getName());
             json.add("author", author);
-            json.addProperty("distance", distanceTo(sender.id().toString()));
+            json.addProperty("distance", distanceTo(sender.getId().toString()));
         }
 
         ActionManager.broadcast(json.toString());
@@ -119,14 +119,14 @@ public final class ChatListener {
         Set<String> current = new HashSet<>();
         for (PlayerInfo entry : client.getConnection().getOnlinePlayers()) {
             GameProfile profile = entry.getProfile();
-            if (profile == null || profile.id() == null)
+            if (profile == null || profile.getId() == null)
                 continue;
-            String uuid = profile.id().toString();
+            String uuid = profile.getId().toString();
             current.add(uuid);
             // the first pass only learns who is already here: announcing every
             // one of them as a join would be a lie
             if (rosterPrimed && !knownPlayers.contains(uuid)) {
-                broadcastPlayerEvent("join", uuid, profile.name());
+                broadcastPlayerEvent("join", uuid, profile.getName());
             }
         }
 

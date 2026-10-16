@@ -22,23 +22,22 @@ public class ScreenshotUtils {
      * no frame to grab. The callback runs on the client thread.
      */
     public static void capture(Minecraft client, Consumer<String> onDone) {
-        RenderTarget target = client.gameRenderer.mainRenderTarget();
+        RenderTarget target = client.getMainRenderTarget();
         if (target == null) {
             onDone.accept(null);
             return;
         }
 
-        // the game reads the framebuffer back for us and hands over a finished image,
-        // which is why there is no texture binding or vertical flip here any more
-        client.execute(() -> Screenshot.takeScreenshot(target, image -> {
+        // the game reads the framebuffer back and flips it, so the image comes out the right way up
+        client.execute(() -> {
             String base64 = null;
-            try (NativeImage captured = image) {
+            try (NativeImage captured = Screenshot.takeScreenshot(target)) {
                 base64 = encodeScaled(captured, TARGET_WIDTH);
             } catch (Exception e) {
                 LOGGER.error("Failed to capture screenshot", e);
             }
             onDone.accept(base64);
-        }));
+        });
     }
 
     private static String encodeScaled(NativeImage source, int targetWidth) throws IOException {
@@ -55,7 +54,7 @@ public class ScreenshotUtils {
                 int sourceY = Math.min(height - 1, (int) ((double) y / targetHeight * height));
                 for (int x = 0; x < targetWidth; x++) {
                     int sourceX = Math.min(width - 1, (int) ((double) x / targetWidth * width));
-                    resized.setPixel(x, y, source.getPixel(sourceX, sourceY));
+                    resized.setPixelRGBA(x, y, source.getPixelRGBA(sourceX, sourceY));
                 }
             }
 

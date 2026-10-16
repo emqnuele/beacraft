@@ -228,7 +228,7 @@ public class BridgeSkill implements Skill {
         for (int i = 0; i < 9; i++) {
             ItemStack stack = client.player.getInventory().getItem(i);
             if (isValidBuildingBlock(stack)) {
-                client.player.getInventory().setSelectedSlot(i);
+                client.player.getInventory().selected = i;
                 return true;
             }
         }

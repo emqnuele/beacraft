@@ -644,7 +644,7 @@ public class MoveSkill implements Skill {
 
     private boolean openDoor(BlockPos feet, Minecraft client) {
         BlockPos door = closedDoor(feet, client);
-        if (door == null || doorWait > 0 || !client.player.isWithinBlockInteractionRange(door, 0.0)) {
+        if (door == null || doorWait > 0 || !client.player.canInteractWithBlock(door, 0.0)) {
             return false;
         }
         click(door, client);
@@ -675,7 +675,7 @@ public class MoveSkill implements Skill {
                     .distanceTo(Vec3.atBottomCenterOf(door)) < 2.0)) {
                 continue;
             }
-            if (!client.player.isWithinBlockInteractionRange(door, 0.0)) {
+            if (!client.player.canInteractWithBlock(door, 0.0)) {
                 if (walkOver) {
                     it.remove();
                     log.add("left the " + com.example.beacraft.utils.Hands.id(client.level.getBlockState(door)) + " at "
@@ -727,7 +727,7 @@ public class MoveSkill implements Skill {
                 it.remove();
                 continue;
             }
-            if (e.getValue() < SHUT_CLICKS && client.player.isWithinBlockInteractionRange(door, 0.0)
+            if (e.getValue() < SHUT_CLICKS && client.player.canInteractWithBlock(door, 0.0)
                     && !inBody(door, client)) {
                 click(door, client);
                 e.setValue(e.getValue() + 1);
@@ -774,7 +774,7 @@ public class MoveSkill implements Skill {
     private void click(BlockPos door, Minecraft client) {
         Vec3 eyes = client.player.getEyePosition();
         Vec3 centre = Vec3.atCenterOf(door);
-        Direction face = Direction.getApproximateNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
+        Direction face = Direction.getNearest(eyes.x - centre.x, eyes.y - centre.y, eyes.z - centre.z);
         client.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, centre);
         // crouched, the click would place what she holds instead of working the door
         client.options.keyShift.setDown(false);

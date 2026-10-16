@@ -11,12 +11,13 @@ import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.FurnaceMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.crafting.RecipePropertySet;
-import net.minecraft.world.level.block.entity.FuelValues;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.SingleRecipeInput;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,6 +26,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
+import java.util.function.Predicate;
 
 /**
  * Smelts what she carries, start to finish.
@@ -102,7 +104,8 @@ public class SmeltSkill implements Skill {
         }
 
         Inventory inv = client.player.getInventory();
-        RecipePropertySet smeltable = client.level.recipeAccess().propertySet(RecipePropertySet.FURNACE_INPUT);
+        Predicate<ItemStack> smeltable = s -> client.level.getRecipeManager()
+                .getRecipeFor(RecipeType.SMELTING, new SingleRecipeInput(s), client.level).isPresent();
         ItemStack sample = ItemStack.EMPTY;
         for (int i = 0; i < Hands.SLOTS; i++) {
             ItemStack s = inv.getItem(i);
@@ -138,16 +141,21 @@ public class SmeltSkill implements Skill {
         LOGGER.info("smelt " + wanted + " " + input + " with " + fuelWanted + " " + fuel);
     }
 
+    // the client only knows fuels from the data map once the server syncs it: vanilla's own table is always there
+    private static int burnTime(ItemStack stack) {
+        int ticks = stack.getBurnTime(RecipeType.SMELTING);
+        return ticks > 0 ? ticks : AbstractFurnaceBlockEntity.getFuel().getOrDefault(stack.getItem(), 0);
+    }
+
     /** The fuel for the job (see {@link FuelChoice}); the input itself burns only when nothing else does. */
     private boolean chooseFuel(Minecraft client, Map<String, Integer> counts, String fuelQuery) {
-        FuelValues values = client.level.fuelValues();
         List<FuelChoice.Option> options = new ArrayList<>();
         FuelChoice.Option itself = null;
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
             String id = e.getKey();
             ItemStack stack = stackOf(client, id);
             FuelChoice.Option o = new FuelChoice.Option(id, e.getValue() - (id.equals(input) ? wanted : 0),
-                    values.burnDuration(stack));
+                    burnTime(stack));
             if (o.burnTicks() <= 0 || o.spare() <= 0 || !fuelQuery.isBlank() && !ItemQuery.matches(id, fuelQuery)) {
                 continue;
             }
@@ -264,7 +272,7 @@ public class SmeltSkill implements Skill {
         }
         ItemStack burning = menu.getSlot(FUEL).getItem();
         if (!burning.isEmpty() && !Hands.id(burning).equals(fuel)) {
-            int covers = client.level.fuelValues().burnDuration(burning) * burning.getCount() / SMELT_TICKS;
+            int covers = burnTime(burning) * burning.getCount() / SMELT_TICKS;
             if (covers < wanted) {
                 stopWith(client, "FAILURE_FURNACE_BUSY", "the fuel slot of " + station.describe() + " holds "
                         + burning.getCount() + " " + Hands.id(burning) + ", which burns for only " + covers + ".");
@@ -464,12 +472,12 @@ public class SmeltSkill implements Skill {
     // --- clicks -------------------------------------------------------------------------------
 
     private static boolean click(Minecraft client, AbstractContainerMenu menu, int slot, int button) {
-        client.gameMode.handleContainerInput(menu.containerId, slot, button, ContainerInput.PICKUP, client.player);
+        client.gameMode.handleInventoryMouseClick(menu.containerId, slot, button, ClickType.PICKUP, client.player);
         return true;
     }
 
     private static boolean quickMove(Minecraft client, AbstractContainerMenu menu, int slot) {
-        client.gameMode.handleContainerInput(menu.containerId, slot, 0, ContainerInput.QUICK_MOVE, client.player);
+        client.gameMode.handleInventoryMouseClick(menu.containerId, slot, 0, ClickType.QUICK_MOVE, client.player);
         return true;
     }
 

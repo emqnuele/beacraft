@@ -9,7 +9,7 @@
     uv run tools/live/client.py --server 127.0.0.1:25566     # through tools/live/proxy.py, with ping
 
 Writes the options that keep a test client from pausing, beeping or asking
-questions into run/options.txt, then runs `gradlew runClient` as player `Bea`.
+questions into run/options.txt, then runs `gradlew runClient` (the game arguments go in as -PliveArgs: see build.gradle) as player `Bea`.
 With --baritone the Baritone mod jar goes into run/mods and --mode sets
 `baritoneMode`; without it any Baritone jar is taken out of run/mods, so a run
 says plainly which of the two it tests.
@@ -91,7 +91,7 @@ def main() -> None:
     env = dict(os.environ, JAVA_HOME=str(JAVA_HOME))
     args = f"--quickPlayMultiplayer {opts.server} --username Bea --width 854 --height 480"
     sys.exit(subprocess.call(
-        ["./gradlew", "runClient", "--console=plain", f"--args={args}"], cwd=ROOT, env=env))
+        ["./gradlew", "runClient", "--console=plain", f"-PliveArgs={args}"], cwd=ROOT, env=env))
 
 
 if __name__ == "__main__":

@@ -59,7 +59,7 @@ public class ClutchSkill implements Skill {
         }
         slot = params.get("slot").getAsInt();
         fall = params.has("fall") ? params.get("fall").getAsDouble() : 0.0;
-        originalSlot = client.player.getInventory().getSelectedSlot();
+        originalSlot = client.player.getInventory().selected;
         state = State.PLACE;
         tries = 0;
     }
@@ -92,7 +92,7 @@ public class ClutchSkill implements Skill {
             finish("FAILURE_NO_ITEM", "the water bucket was not in the hotbar any more.");
             return;
         }
-        client.player.getInventory().setSelectedSlot(slot);
+        client.player.getInventory().selected = slot;
         client.player.setXRot(90.0f);
         client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
         client.player.swing(InteractionHand.MAIN_HAND);
@@ -169,7 +169,7 @@ public class ClutchSkill implements Skill {
     @Override
     public void stop(Minecraft client) {
         if (client.player != null && originalSlot >= 0 && originalSlot != slot && client.player.isAlive()) {
-            client.player.getInventory().setSelectedSlot(originalSlot);
+            client.player.getInventory().selected = originalSlot;
         }
         if (state != State.FINISHED) {
             result = "INTERRUPTED";

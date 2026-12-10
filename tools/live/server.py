@@ -10,7 +10,8 @@
 The jar comes from Mojang's version manifest for `minecraft_version` in
 gradle.properties and is checked against the manifest's sha1. The world is a
 superflat plains square with no mobs, no weather and a fixed noon, reachable
-over RCON on 25575 (password `beatest`). Everything lives in `run-server/`.
+over RCON on 25575 (password `beatest`); BEACRAFT_TEST_PORT and BEACRAFT_TEST_RCON
+move the two ports when something else has them. Everything lives in `run-server/`.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -27,12 +29,14 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from rcon import PORT as RCON_PORT
 from rcon import Rcon
 from world import SPAWN
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DIR = ROOT / "run-server"
 JAVA = ROOT / ".jdk" / "current" / "bin" / "java"
+GAME_PORT = int(os.environ.get("BEACRAFT_TEST_PORT", "25565"))
 MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 
 PROPERTIES = r"""online-mode=false
@@ -110,7 +114,9 @@ def configure(fresh: bool) -> None:
     if fresh:
         shutil.rmtree(SERVER_DIR / "world", ignore_errors=True)
     (SERVER_DIR / "eula.txt").write_text("eula=true\n", encoding="utf-8")
-    (SERVER_DIR / "server.properties").write_text(PROPERTIES, encoding="utf-8")
+    properties = (PROPERTIES.replace("server-port=25565", f"server-port={GAME_PORT}")
+                  .replace("rcon.port=25575", f"rcon.port={RCON_PORT}"))
+    (SERVER_DIR / "server.properties").write_text(properties, encoding="utf-8")
     ops = [{"uuid": str(offline_uuid(OP)), "name": OP, "level": 4, "bypassesPlayerLimit": False}]
     (SERVER_DIR / "ops.json").write_text(json.dumps(ops, indent=2) + "\n", encoding="utf-8")
 
@@ -137,7 +143,7 @@ def set_up_world() -> None:
     for command in SETUP:
         r.cmd(command)
     r.close()
-    print(f">> world configured: flat, no mobs, noon, spawn at {SPAWN}, rcon on 25575", flush=True)
+    print(f">> world configured: flat, no mobs, noon, spawn at {SPAWN}, rcon on {RCON_PORT}", flush=True)
 
 
 def main() -> None:

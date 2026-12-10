@@ -8,6 +8,7 @@ ids: matching by order reproduces the very bug the scenarios look for.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -15,7 +16,7 @@ from typing import Any
 
 import websocket
 
-URL = "ws://127.0.0.1:8080"
+URL = os.environ.get("BEACRAFT_TEST_MOD", "ws://127.0.0.1:8080")
 
 Packet = dict[str, Any]
 

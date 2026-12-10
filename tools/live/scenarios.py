@@ -17,6 +17,7 @@ did what the action is for and said so truthfully; `expect` says what that is.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import platform
@@ -521,6 +522,65 @@ def e10b(c: Ctx, row: Row) -> None:
     row.ok = succeeded(p) and got == 1 and "(2, -57, 0)" in said
 
 
+def _unlearned(c: Ctx, row: Row, steps: list[tuple[str, int]]) -> list[str]:
+    """Craft with an empty recipe book, the way some modded servers leave it."""
+    c.w.cmd(f"recipe take {c.w.player} *")
+    c.fresh()
+    said = []
+    t0 = time.time()
+    for item, n in steps:
+        p, _ = c.run("craft_item", timeout=60.0, item=item, count=n)
+        said.append(f"{item}={result_of(p) or 'none'}")
+        row.said = text_of(p)
+        # picking things up unlocks recipes: the next one has to be unknown too
+        c.w.cmd(f"recipe take {c.w.player} *")
+        c.fresh()
+    row.seconds = time.time() - t0
+    return said
+
+
+@scenario("E-norecipe", "craft", "planks -> table -> sticks -> wooden_pickaxe with no recipe unlocked",
+          "all four SUCCESS, laid in the grid by hand, nothing lost")
+def e_norecipe(c: Ctx, row: Row) -> None:
+    c.w.give("oak_log", 3)
+    said = _unlearned(c, row, [("oak_planks", 12), ("crafting_table", 1), ("stick", 4), ("wooden_pickaxe", 1)])
+    left = {i: c.w.count(i) for i in ("oak_log", "oak_planks", "stick", "wooden_pickaxe", "crafting_table")}
+    row.said, row.world = ", ".join(said) + " | " + row.said, str(left)
+    # 12 planks - 4 table - 2 sticks - 3 pickaxe = 3; 4 sticks - 2 = 2
+    row.ok = all(x.endswith("=SUCCESS") for x in said) and left == {
+        "oak_log": 0, "oak_planks": 3, "stick": 2, "wooden_pickaxe": 1, "crafting_table": 1}
+
+
+@scenario("E-norecipe-n", "craft", "8 of 20 planks, then 33 torches, with no recipe unlocked",
+          "only what was asked, over more than one grid, and the rest of the stacks kept")
+def e_norecipe_n(c: Ctx, row: Row) -> None:
+    c.w.give("oak_log", 5)
+    c.w.give("coal", 20)
+    c.w.give("stick", 20)
+    said = _unlearned(c, row, [("planks", 8), ("torch", 68)])
+    left = {i: c.w.count(i) for i in ("oak_log", "oak_planks", "torch", "coal", "stick")}
+    row.said, row.world = ", ".join(said) + " | " + row.said, str(left)
+    row.ok = all(x.endswith("=SUCCESS") for x in said) and left == {
+        "oak_log": 3, "oak_planks": 8, "torch": 68, "coal": 3, "stick": 3}
+
+
+@scenario("E-norecipe-none", "craft", "bedrock, which nothing makes, with no recipe unlocked",
+          "FAILURE_NO_RECIPE")
+def e_norecipe_none(c: Ctx, row: Row) -> None:
+    said = _unlearned(c, row, [("bedrock", 1)])
+    row.ok = said == ["bedrock=FAILURE_NO_RECIPE"]
+
+
+@scenario("V-shot", "vision", "request_screenshot", "a jpeg 640 wide, under 200 kB, in under a second")
+def v_shot(c: Ctx, row: Row) -> None:
+    c.fresh()
+    p, row.seconds = c.run("request_screenshot", timeout=10.0)
+    data = base64.b64decode(str(((p or {}).get("details") or {}).get("data") or ""))
+    row.said = result_of(p)
+    row.world = f"{len(data)} bytes, starts {data[:3].hex()}"
+    row.ok = succeeded(p) and data[:3].hex() == "ffd8ff" and len(data) < 200_000 and row.seconds < 1.0
+
+
 @scenario("E-slab", "craft", "3 oak_planks, no table: is oak_slab offered as 2x2?",
           "oak_slab is not in craftable_2x2 (it is three planks in a row)")
 def e_slab(c: Ctx, row: Row) -> None:
@@ -584,20 +644,21 @@ def e_notable(c: Ctx, row: Row) -> None:
     row.ok = result_of(p) == "FAILURE_NO_TABLE" and "4 planks" in said
 
 
-@scenario("E-locked", "craft", "wooden_pickaxe whose recipe she has not unlocked",
-          "FAILURE_NO_RECIPE that says how recipes unlock")
+@scenario("E-locked", "craft", "wooden_pickaxe whose recipe she has not unlocked, at a table",
+          "SUCCESS: laid in the grid by hand")
 def e_locked(c: Ctx, row: Row) -> None:
+    c.w.set_block((2, FEET, 0), "crafting_table")
     c.w.give("oak_planks", 3)
     c.w.give("stick", 2)
     c.w.cmd(f"recipe take {c.w.player} minecraft:wooden_pickaxe")
     try:
         c.fresh()
-        p, row.seconds = c.run("craft_item", timeout=20.0, item="wooden_pickaxe", count=1)
+        p, row.seconds = c.run("craft_item", timeout=40.0, item="wooden_pickaxe", count=1)
     finally:
         c.w.cmd(f"recipe give {c.w.player} minecraft:wooden_pickaxe")
-    said = text_of(p)
-    row.said, row.world = said, f"pickaxe={c.w.count('wooden_pickaxe')}"
-    row.ok = result_of(p) == "FAILURE_NO_RECIPE" and "unlock" in said
+    row.said, row.world = text_of(p), f"pickaxe={c.w.count('wooden_pickaxe')}"
+    row.ok = succeeded(p) and c.w.count("wooden_pickaxe") == 1
+
 
 
 # --- smelting ----------------------------------------------------------------

@@ -5,7 +5,7 @@ and executes AI-driven actions ("skills") in game — a WebSocket-driven agent
 controller.
 
 - **Author:** `emqnuele`
-- **Version:** `3.1.0`
+- **Version:** `3.1.1`
 - **Minecraft:** `26.2` · **Loader:** Forge `65.1.4` · **Java:** `25`
 
 ## Quick start

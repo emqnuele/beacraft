@@ -58,9 +58,10 @@ public final class Workstation {
 
         boolean is(Block b) {
             return switch (this) {
-                case CRAFTING_TABLE -> b == Blocks.CRAFTING_TABLE;
-                case FURNACE -> b == Blocks.FURNACE;
-                case STORAGE -> b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL;
+                case CRAFTING_TABLE -> StandIns.is(b, Blocks.CRAFTING_TABLE);
+                case FURNACE -> StandIns.is(b, Blocks.FURNACE);
+                case STORAGE -> StandIns.is(b, Blocks.CHEST) || StandIns.is(b, Blocks.TRAPPED_CHEST)
+                        || StandIns.is(b, Blocks.BARREL);
             };
         }
 
@@ -312,7 +313,12 @@ public final class Workstation {
 
     private void placeNext(Minecraft client) {
         if (setDown.isEmpty() || places >= MAX_PLACES) {
-            fail("FAILURE_NO_ROOM", "there is no room beside you to set the " + kind.noun + " down.");
+            if (places == 0) {
+                fail("FAILURE_NO_ROOM", "there is no room beside you to set the " + kind.noun + " down.");
+            } else {
+                fail("FAILURE_NOT_PLACED", "the " + kind.noun + " did not go down in any of the " + places
+                        + " spots tried.");
+            }
             return;
         }
         places++;
@@ -331,6 +337,11 @@ public final class Workstation {
         placer = null;
         if (!"SUCCESS".equals(p.getResult()) || !kind.is(client.level.getBlockState(p.pos()).getBlock())) {
             log.add("could not set the " + kind.noun + " down at " + Fmt.pos(p.pos()) + ": " + p.message());
+            if (p.getResult().equals(Placer.DIFFERENT_BLOCK)) {
+                // what the item makes does not change with the spot
+                fail(p.getResult(), "the " + kind.noun + " cannot be set down: " + p.message());
+                return;
+            }
             placeNext(client);
             return;
         }
@@ -435,6 +446,13 @@ public final class Workstation {
         }
         if (clicks < MAX_CLICKS) {
             click(client);
+            return;
+        }
+        AbstractContainerMenu open = client.player.containerMenu;
+        if (open != client.player.inventoryMenu) {
+            Hands.closeContainer(client);
+            fail("FAILURE_NOT_OPENED", "the " + name + " at " + Fmt.pos(target) + " opened a screen you cannot use ("
+                    + open.getClass().getSimpleName() + "), probably a mod's: clicking it again will not help.");
             return;
         }
         fail("FAILURE_NOT_OPENED", "the " + name + " at " + Fmt.pos(target) + " did not open.");

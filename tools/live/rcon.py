@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import struct
 import sys
 
 HOST = "127.0.0.1"
-PORT = 25575
+# moved with BEACRAFT_TEST_RCON: another server on this machine must never get our commands
+PORT = int(os.environ.get("BEACRAFT_TEST_RCON", "25575"))
 PASSWORD = "beatest"
 
 _AUTH = 3

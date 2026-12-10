@@ -92,7 +92,7 @@ def main() -> None:
     env = dict(os.environ, JAVA_HOME=str(JAVA_HOME))
     args = f"--quickPlayMultiplayer {opts.server} --username {opts.name} --width 854 --height 480"
     sys.exit(subprocess.call(
-        ["./gradlew", "runClient", "--console=plain", f"--args={args}"], cwd=ROOT, env=env))
+        ["./gradlew", "runClient", "--console=plain", f"-PliveArgs={args}"], cwd=ROOT, env=env))
 
 
 if __name__ == "__main__":

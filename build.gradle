@@ -23,6 +23,7 @@ neoForge {
 	runs {
 		client {
 			client()
+			programArguments.addAll(providers.gradleProperty("liveArgs").map { it.split(" ").toList() }.orElse([]))
 		}
 	}
 

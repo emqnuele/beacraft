@@ -17,11 +17,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 public class GameStateGatherer {
+
+    // four chunks: somebody two or three away is still somebody she is with
+    private static final int PEOPLE_RADIUS = 64;
     private static final Gson gson = new Gson();
 
     private static final EquipmentSlot[] ARMOR_SLOTS = {
@@ -173,6 +177,10 @@ public class GameStateGatherer {
             entitiesJson.add(ent);
         }
         json.add("entities", entitiesJson);
+
+        // people are followed and looked for from further than a mob matters
+        json.add("people", capturePeople(client, p));
+        json.addProperty("people_radius", PEOPLE_RADIUS);
 
         // Who is on the server at all — not just who is within render distance.
         // Somebody talking in chat from across the map still exists.
@@ -352,6 +360,31 @@ public class GameStateGatherer {
     private static boolean isNight(net.minecraft.world.level.Level level) {
         long t = Math.floorMod(level.getDayTime(), 24000L);
         return !level.dimensionType().hasFixedTime() && t >= 13000L && t <= 23000L;
+    }
+
+    /** Every player within {@link #PEOPLE_RADIUS}, nearest first. */
+    private static JsonArray capturePeople(Minecraft client, Player p) {
+        List<Player> near = new ArrayList<>();
+        for (Player other : client.level.players()) {
+            if (other != p && other.distanceTo(p) <= PEOPLE_RADIUS) {
+                near.add(other);
+            }
+        }
+        near.sort(java.util.Comparator.comparingDouble(other -> other.distanceTo(p)));
+        JsonArray out = new JsonArray();
+        for (Player other : near) {
+            JsonObject o = new JsonObject();
+            o.addProperty("name", other.getName().getString());
+            o.addProperty("uuid", other.getUUID().toString());
+            o.addProperty("distance", Math.round(other.distanceTo(p) * 10.0) / 10.0);
+            JsonObject pos = new JsonObject();
+            pos.addProperty("x", other.getX());
+            pos.addProperty("y", other.getY());
+            pos.addProperty("z", other.getZ());
+            o.add("pos", pos);
+            out.add(o);
+        }
+        return out;
     }
 
     /** Time, weather, light: what decides whether hostiles are about. */

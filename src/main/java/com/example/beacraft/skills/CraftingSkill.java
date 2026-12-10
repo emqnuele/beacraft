@@ -3,6 +3,8 @@ package com.example.beacraft.skills;
 import com.example.beacraft.RecipeCalculator;
 import com.example.beacraft.utils.Clicks;
 import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.HandGrid;
+import com.example.beacraft.utils.HandRecipe;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.Inventories;
 import com.example.beacraft.utils.ItemQuery;
@@ -48,6 +50,8 @@ public class CraftingSkill implements Skill {
     // ticks for the server to fill the grid, or to hand over the result
     private static final int SETTLE_TICKS = 20;
     private static final int MAX_EMPTY_BATCHES = 2;
+    // crafts laid in the grid by hand at once: every one of them is a click a cell
+    private static final int MAX_HAND_BATCH = 16;
 
     private enum State { STATION, OPEN_GRID, FILL, WAIT_FILLED, WAIT_TAKEN, CLOSE, LEAVE, FINISHED }
 
@@ -59,6 +63,9 @@ public class CraftingSkill implements Skill {
     private String query = "";
     private String item = "";
     private RecipeHolder<?> recipe;
+    // set when the recipe book has nothing: she puts the ingredients in the grid herself
+    private HandRecipe byHand;
+    private final HandGrid grid = new HandGrid();
     private int perCraft = 1;
     private int crafts;
     private int wanted;
@@ -93,19 +100,25 @@ public class CraftingSkill implements Skill {
         Map<String, Integer> have = RecipeCalculator.getAvailableItems(client.player.getInventory());
         List<RecipeHolder<?>> candidates = recipesFor(client, query);
         if (candidates.isEmpty()) {
-            finish(isItem(query) ? "FAILURE_NO_RECIPE" : "FAILURE_INVALID_ARGS", noRecipe(query));
-            return;
+            byHand = HandRecipe.find(client, query, have);
+            if (byHand == null) {
+                finish(isItem(query) ? "FAILURE_NO_RECIPE" : "FAILURE_INVALID_ARGS", noRecipe(query));
+                return;
+            }
+            item = byHand.item;
+            perCraft = byHand.count;
+        } else {
+            recipe = pick(candidates, have);
+            ItemStack out = resultOf(client, recipe);
+            item = Hands.id(out);
+            perCraft = Math.max(1, out.getCount());
         }
-        recipe = pick(candidates, have);
-        ItemStack out = resultOf(client, recipe);
-        item = Hands.id(out);
-        perCraft = Math.max(1, out.getCount());
         // count is items wanted; quantity is the old meaning, times the recipe runs
         crafts = count > 0 ? ceilDiv(count, perCraft) : Math.max(1, quantity);
         wanted = count > 0 ? count : crafts * perCraft;
-        table = !RecipeCalculator.fits(recipe, 2, 2);
+        table = byHand != null ? !byHand.fits(2, 2) : !RecipeCalculator.fits(recipe, 2, 2);
 
-        int possible = RecipeCalculator.maxCraftable(requirementsOf(recipe), have);
+        int possible = RecipeCalculator.maxCraftable(needed(), have);
         if (possible == 0) {
             finish("FAILURE_MISSING_INGREDIENTS", wanted + " " + item + " " + shortfall(crafts, have) + ".");
             return;
@@ -121,7 +134,8 @@ public class CraftingSkill implements Skill {
         } else {
             state = State.OPEN_GRID;
         }
-        LOGGER.info("craft " + crafts + "x " + item + (table ? " at a table" : " in the inventory"));
+        LOGGER.info("craft " + crafts + "x " + item + (table ? " at a table" : " in the inventory")
+                + (byHand != null ? ", by hand" : ""));
     }
 
     @Override
@@ -189,7 +203,7 @@ public class CraftingSkill implements Skill {
         }
         int done = made / perCraft;
         int left = crafts - done;
-        int possible = RecipeCalculator.maxCraftable(requirementsOf(recipe),
+        int possible = RecipeCalculator.maxCraftable(needed(),
                 RecipeCalculator.getAvailableItems(client.player.getInventory()));
         int batch = Math.min(Math.min(left, possible), MAX_BATCH);
         if (batch <= 0) {
@@ -197,6 +211,12 @@ public class CraftingSkill implements Skill {
             return;
         }
         int id = menu.containerId;
+        if (byHand != null) {
+            grid.lay(client, hand, byHand, table ? 3 : 2, Math.min(batch, MAX_HAND_BATCH));
+            wait = SETTLE_TICKS;
+            state = State.WAIT_FILLED;
+            return;
+        }
         if (batch == possible) {
             // everything she can make: one click with "as many as fit" does it
             hand.then(() -> {
@@ -222,12 +242,18 @@ public class CraftingSkill implements Skill {
             return;
         }
         if (out.isEmpty()) {
-            if (++emptyBatches >= MAX_EMPTY_BATCHES) {
+            // laid by hand a second time it would be added to what is already in the grid
+            if (byHand != null || ++emptyBatches >= MAX_EMPTY_BATCHES) {
                 conclude(client, "FAILURE_NOT_CRAFTED", "the grid never showed " + item
                         + ": the server did not take the recipe.");
                 return;
             }
             state = State.FILL;
+            return;
+        }
+        if (byHand != null && !Hands.id(out).equals(item)) {
+            conclude(client, "FAILURE_NOT_CRAFTED", "those ingredients make " + Hands.id(out) + " here, not " + item
+                    + ".");
             return;
         }
         hand.then(() -> {
@@ -274,6 +300,9 @@ public class CraftingSkill implements Skill {
     }
 
     private void close(Minecraft client) {
+        if (byHand != null) {
+            grid.putBack(client);
+        }
         client.player.closeContainer();
         if (station != null) {
             station.leave();
@@ -360,6 +389,10 @@ public class CraftingSkill implements Skill {
         return entry.value().getResultItem(client.level.registryAccess());
     }
 
+    private List<Ingredient> needed() {
+        return byHand != null ? byHand.requirements() : requirementsOf(recipe);
+    }
+
     private static List<Ingredient> requirementsOf(RecipeHolder<?> entry) {
         return RecipeCalculator.requirementsOf(entry);
     }
@@ -374,15 +407,14 @@ public class CraftingSkill implements Skill {
         if (!isItem(query)) {
             return "'" + name + "' is not an item.";
         }
-        return "no recipe you have unlocked makes " + name + ". The game unlocks a recipe when you first carry"
-                + " one of its ingredients; some things are only found or mined, never crafted.";
+        return "nothing you know how to craft makes " + name + ": some things are only found or mined.";
     }
 
     /** "takes 3 planks and 2 stick; you are short of 2 planks (you have 1)" for {@code times} crafts. */
     private String shortfall(int times, Map<String, Integer> have) {
         Map<String, Integer> need = new LinkedHashMap<>();
         Map<String, Integer> held = new LinkedHashMap<>();
-        for (Ingredient ing : requirementsOf(recipe)) {
+        for (Ingredient ing : needed()) {
             if (ing.isEmpty()) {
                 continue;
             }
@@ -441,6 +473,9 @@ public class CraftingSkill implements Skill {
     @Override
     public void stop(Minecraft client) {
         hand.clear();
+        if (byHand != null && client.player != null && client.gameMode != null) {
+            grid.putBack(client);
+        }
         if (station != null && !station.done()) {
             station.stop(client);
             log.addAll(station.drain());

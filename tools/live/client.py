@@ -81,7 +81,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--baritone", help="the Baritone mod jar to run the client with")
     ap.add_argument("--mode", default="full", choices=["off", "plan", "full"], help="baritoneMode")
-    ap.add_argument("--server", default="127.0.0.1:25565",
+    ap.add_argument("--name", default="Bea", help="who joins: a second client plays somebody near her")
+    ap.add_argument("--server", default=f"127.0.0.1:{os.environ.get('BEACRAFT_TEST_PORT', '25565')}",
                     help="where to join; 127.0.0.1:25566 goes through tools/live/proxy.py")
     opts = ap.parse_args()
     if not (JAVA_HOME / "bin" / "java").exists():
@@ -89,7 +90,7 @@ def main() -> None:
     write_options()
     set_baritone(opts.baritone, opts.mode)
     env = dict(os.environ, JAVA_HOME=str(JAVA_HOME))
-    args = f"--quickPlayMultiplayer {opts.server} --username Bea --width 854 --height 480"
+    args = f"--quickPlayMultiplayer {opts.server} --username {opts.name} --width 854 --height 480"
     sys.exit(subprocess.call(
         ["./gradlew", "runClient", "--console=plain", f"-PliveArgs={args}"], cwd=ROOT, env=env))
 

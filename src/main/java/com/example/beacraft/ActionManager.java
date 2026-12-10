@@ -4,6 +4,7 @@ import com.example.beacraft.skills.*;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -354,6 +355,26 @@ public class ActionManager {
     private static float idleTargetPitch = 0;
     private static final java.util.Random random = new java.util.Random();
 
+    // how near somebody is to be worth looking at, and how often her eyes go to them rather than around
+    private static final double PEOPLE_RANGE = 10.0;
+    private static final float LOOK_AT_PEOPLE = 0.7f;
+    private static boolean gazeAt = false;
+
+    /** The eyes of the nearest player she can see from here, or null. */
+    private static Vec3 nearestFace(Minecraft client) {
+        net.minecraft.world.entity.player.Player nearest = null;
+        double best = PEOPLE_RANGE;
+        for (var other : client.level.players()) {
+            double distance = other.distanceTo(client.player);
+            if (other != client.player && !other.isSpectator() && distance <= best
+                    && client.player.hasLineOfSight(other)) {
+                nearest = other;
+                best = distance;
+            }
+        }
+        return nearest == null ? null : nearest.getEyePosition();
+    }
+
     private static void handleIdle(Minecraft client) {
         float currentYaw = client.player.getYRot();
         float currentPitch = client.player.getXRot();
@@ -399,6 +420,9 @@ public class ActionManager {
 
             // Pick a point relative to our "body" center
             // +/- 60 degrees yaw, +/- 20 degrees pitch
+            Vec3 face = random.nextFloat() < LOOK_AT_PEOPLE ? nearestFace(client) : null;
+            gazeAt = face != null;
+
             float relativeYaw = (random.nextFloat() - 0.5f) * 100.0f;
             float relativePitch = (random.nextFloat() - 0.5f) * 30.0f;
 
@@ -410,6 +434,15 @@ public class ActionManager {
                 idleTargetYaw = centerYaw;
                 idleTargetPitch = 0;
             }
+        }
+
+        // somebody near keeps moving: the eyes stay on them, not on where they were
+        Vec3 face = gazeAt ? nearestFace(client) : null;
+        if (face != null) {
+            com.example.beacraft.utils.Gaze.turnTo(client, face);
+            lastYaw = client.player.getYRot();
+            lastPitch = client.player.getXRot();
+            return;
         }
 
         // 4. Smoothly Rotate (Human-like speed: slower than action, faster than drift)

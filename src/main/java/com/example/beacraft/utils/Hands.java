@@ -7,6 +7,7 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 /** What she holds, and getting the right thing into her hand from anywhere in her inventory. */
@@ -32,8 +33,10 @@ public final class Hands {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
     }
 
+    /** The block's name; one a mod puts in the place of another goes by the name of the one it replaces. */
     public static String id(BlockState state) {
-        return BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+        Block original = StandIns.original(state.getBlock());
+        return BuiltInRegistries.BLOCK.getKey(original != null ? original : state.getBlock()).getPath();
     }
 
     /** Does anything she carries make this block drop? */

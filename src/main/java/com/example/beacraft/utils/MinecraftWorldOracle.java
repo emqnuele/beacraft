@@ -10,6 +10,7 @@ import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
@@ -115,7 +116,8 @@ public final class MinecraftWorldOracle implements WorldOracle {
             for (Block b : BuiltInRegistries.BLOCK) {
                 BlockState s = b.defaultBlockState();
                 String id = BuiltInRegistries.BLOCK.getKey(b).getPath();
-                if (rules.protects(id, tag -> s.is(TagKey.create(Registries.BLOCK, ResourceLocation.parse(tag))))) {
+                Predicate<String> tagged = tag -> s.is(TagKey.create(Registries.BLOCK, ResourceLocation.parse(tag)));
+                if (rules.protects(id, tagged) || rules.protects(Hands.id(s), tagged)) {
                     out.add(b);
                 }
             }

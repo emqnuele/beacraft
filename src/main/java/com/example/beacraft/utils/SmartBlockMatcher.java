@@ -38,7 +38,7 @@ public final class SmartBlockMatcher {
         ResourceLocation asked = ResourceLocation.tryParse(q);
         switch (BlockQuery.mode(q, asked != null && BuiltInRegistries.BLOCK.containsKey(asked))) {
             case EXACT:
-                return blocksWhere(path -> BlockQuery.exact(path, q));
+                return blocksWhere(path -> BlockQuery.exact(path, q), true);
             case PARTIAL:
                 return blocksWhere(path -> path.contains(q));
             default:
@@ -47,9 +47,14 @@ public final class SmartBlockMatcher {
     }
 
     private static Predicate<BlockState> blocksWhere(Predicate<String> path) {
+        return blocksWhere(path, false);
+    }
+
+    private static Predicate<BlockState> blocksWhere(Predicate<String> path, boolean standIns) {
         Set<Block> blocks = new HashSet<>();
         for (Block b : BuiltInRegistries.BLOCK) {
-            if (path.test(BuiltInRegistries.BLOCK.getKey(b).getPath())) {
+            if (path.test(BuiltInRegistries.BLOCK.getKey(b).getPath())
+                    || standIns && path.test(Hands.id(b.defaultBlockState()))) {
                 blocks.add(b);
             }
         }

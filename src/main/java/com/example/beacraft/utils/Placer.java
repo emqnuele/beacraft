@@ -12,6 +12,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -65,6 +66,8 @@ public class Placer implements Skill {
     private static final int MAX_SELECTS = 3;
     private static final int MAX_WALKS = 3;
     private static final int MAX_CLICKS = 2;
+    /** The item makes some other block than its own: a mod's doing, and no other spot changes it. */
+    static final String DIFFERENT_BLOCK = "FAILURE_DIFFERENT_BLOCK";
 
     /** How a caller wants the job done. */
     public static final class Options {
@@ -100,6 +103,8 @@ public class Placer implements Skill {
 
     private Block block;
     private int slot = -1;
+    // the mod's block the item would have made instead of the one asked for
+    private BlockState makesInstead;
     private Click chosen;
     private final Set<Direction> refusedFaces = new HashSet<>();
     private int walks;
@@ -217,6 +222,18 @@ public class Placer implements Skill {
                         + " from every side she could click (protected ground, or someone's claim).");
                 return;
             }
+            if (makesInstead != null) {
+                fail(DIFFERENT_BLOCK, "here " + spec.name() + " turns into "
+                        + BuiltInRegistries.BLOCK.getKey(makesInstead.getBlock()) + ", a mod's block she does not know. "
+                        + "It is not the spot: moving or clearing room will not help.");
+                return;
+            }
+            Entity body = somebodyInTheWay(client);
+            if (body != null) {
+                fail("FAILURE_BODY_IN_THE_WAY", body.getName().getString() + " is standing where " + spec.name()
+                        + " would go at " + Fmt.pos(pos) + "; wait for them to move, or use another spot.");
+                return;
+            }
             fail("FAILURE_NO_SUPPORT", nothingToPlaceOn(client));
             return;
         }
@@ -298,6 +315,7 @@ public class Placer implements Skill {
      */
     private List<Click> clicks(Minecraft client) {
         List<Click> out = new ArrayList<>();
+        makesInstead = null;
         ItemStack stack = client.player.getInventory().getItem(slot);
         if (!(stack.getItem() instanceof BlockItem item)) {
             return out;
@@ -365,6 +383,9 @@ public class Placer implements Skill {
         }
         BlockState makes = item.getPlacementState(placed);
         if (makes == null || !isWanted(makes)) {
+            if (makes != null && StandIns.isModded(makes.getBlock())) {
+                makesInstead = makes;
+            }
             return;
         }
         out.add(new Click(support, face, hit, yaw, pitch, makes, matches(makes, spec.props()), natural, order));
@@ -423,6 +444,16 @@ public class Placer implements Skill {
             }
         }
         return "nothing to place against at " + Fmt.pos(pos) + "; build up from a solid block.";
+    }
+
+    // a villager or an animal in the cell: the game refuses the block without saying why
+    private Entity somebodyInTheWay(Minecraft client) {
+        if (block.defaultBlockState().getCollisionShape(client.level, pos).isEmpty()) {
+            return null;
+        }
+        List<Entity> there = client.level.getEntities(client.player, new AABB(pos),
+                e -> e.blocksBuilding && !e.isRemoved());
+        return there.isEmpty() ? null : there.get(0);
     }
 
     private boolean bodyInTheWay(Minecraft client) {

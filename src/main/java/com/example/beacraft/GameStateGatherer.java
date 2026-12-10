@@ -289,7 +289,8 @@ public class GameStateGatherer {
             // only what is ready: a field of sprouts is not food yet
             return crop.isMaxAge(state) ? shortName(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString()) : null;
         }
-        String id = shortName(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+        var original = com.example.beacraft.utils.StandIns.original(state.getBlock());
+        String id = shortName(BuiltInRegistries.BLOCK.getKey(original != null ? original : state.getBlock()).toString());
         if (id.endsWith("_ore") || PLAIN_KINDS.contains(id)) {
             return id;
         }

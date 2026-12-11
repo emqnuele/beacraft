@@ -9,6 +9,8 @@ JDK_DIR      := $(CURDIR)/.jdk
 JAVA_HOME    := $(JDK_DIR)/current
 JAVA         := $(JAVA_HOME)/bin/java
 GRADLEW      := JAVA_HOME="$(JAVA_HOME)" ./gradlew
+MC_VERSION   := $(shell grep -E '^minecraft_version=' gradle.properties | cut -d= -f2 | tr -d '\r')
+BARITONE_JAR := libs/baritone-api-$(MC_VERSION).jar
 
 export JAVA_HOME
 
@@ -54,12 +56,12 @@ setup:
 
 ## compile: compila le classi (senza creare il jar)
 .PHONY: compile
-compile: setup
+compile: setup $(BARITONE_JAR)
 	@$(GRADLEW) classes
 
 ## test: esegue i test unitari (pathfinding)
 .PHONY: test
-test: setup
+test: setup $(BARITONE_JAR)
 	@$(GRADLEW) test
 
 ## baritone-api: ricompila il jar dell'API di Baritone in libs/ (serve solo per compilare)
@@ -75,9 +77,13 @@ baritone-api: setup
 	rm -rf "$$tmp"; \
 	echo ">> libs/baritone-api-$$mcv.jar pronto"
 
+# the api jar is not committed: whatever compiles builds it once
+$(BARITONE_JAR):
+	@$(MAKE) --no-print-directory baritone-api
+
 ## build: build completa + jar remappato della mod
 .PHONY: build
-build: setup
+build: setup $(BARITONE_JAR)
 	@$(GRADLEW) build
 	@echo ">> jar prodotti in build/libs:"
 	@ls -1 build/libs/*.jar 2>/dev/null || true
@@ -89,7 +95,7 @@ jar:
 
 ## run: avvia Minecraft con la mod (client Fabric)
 .PHONY: run
-run: setup
+run: setup $(BARITONE_JAR)
 	@$(GRADLEW) runClient
 
 ## gensources: genera i sorgenti di Minecraft (per navigare l'API in IDE)

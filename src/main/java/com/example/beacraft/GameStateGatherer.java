@@ -402,6 +402,11 @@ public class GameStateGatherer {
     }
 
     /** Which world this is, so what she remembers of one is never looked for in another. */
+    /** The server and the dimension she is in: what she learned of one world's ground holds there only. */
+    public static String worldKey(Minecraft client) {
+        return serverName(client) + "|" + (client.level != null ? client.level.dimension().identifier().toString() : "");
+    }
+
     private static String serverName(Minecraft client) {
         if (client.getCurrentServer() != null) {
             return client.getCurrentServer().ip;

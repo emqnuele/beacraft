@@ -1,7 +1,7 @@
 modLoader="javafml"
 loaderVersion="[0,)"
 license="AGPL-3.0-only"
-issueTrackerURL="https://github.com/emqnuele"
+issueTrackerURL="https://github.com/emqnuele/beacraft/issues"
 # a server never loads it, and a server without it never refuses a player who has it
 clientSideOnly=true
 
@@ -15,7 +15,7 @@ version="${mod_version}"
 displayName="BeaCraft Client Agent"
 authors="emqnuele"
 logoFile="assets/beacraft/icon.png"
-displayURL="https://github.com/emqnuele"
+displayURL="https://github.com/emqnuele/beacraft"
 description='''
 WebSocket-driven AI agent controller for Minecraft (Forge ${minecraft_version}).
 '''

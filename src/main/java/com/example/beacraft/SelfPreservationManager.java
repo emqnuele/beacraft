@@ -1,20 +1,22 @@
 package com.example.beacraft;
 
 import com.example.beacraft.skills.AttackSkill;
+import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.Hurts;
 import com.example.beacraft.utils.Reflexes;
 import com.example.beacraft.utils.Threats;
 import com.example.beacraft.skills.Skill;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.LinkedList;
-import java.util.List;
 import java.util.Queue;
 
 public class SelfPreservationManager {
@@ -29,9 +31,10 @@ public class SelfPreservationManager {
     private static AttackSkill fight;
     private static int fightTarget = -1;
 
-    // State for change detection
-    private static int lastHurtTime = 0;
-    private static float lastHealth = 20.0f;
+    // every blow, paired with the damage event that names its cause
+    private static final Hurts<DamageSource> hurts = new Hurts<>();
+    // the last damage event seen: each one the server sends is a new object
+    private static DamageSource lastSource;
 
     public static void reset(Minecraft client) {
         threatQueue.clear();
@@ -39,11 +42,11 @@ public class SelfPreservationManager {
         fight = null;
         fightTarget = -1;
         if (client != null && client.player != null) {
-            lastHurtTime = client.player.hurtTime;
-            lastHealth = client.player.getHealth();
+            lastSource = client.player.getLastDamageSource();
+            hurts.reset(client.player.getHealth());
         } else {
-            lastHurtTime = 0;
-            lastHealth = 20.0f;
+            lastSource = null;
+            hurts.reset(20.0f);
         }
     }
 
@@ -55,90 +58,134 @@ public class SelfPreservationManager {
         noticeFightEnded(client);
 
         // 1. Damage Detection & Threat Queuing
-        detectDamageAndIdentifyThreat(client);
+        detectDamage(client);
 
         // 2. Queue Processing
         processThreatQueue(client);
-
-        // Update State
-        lastHurtTime = client.player.hurtTime;
-        lastHealth = client.player.getHealth();
     }
 
-    private static void detectDamageAndIdentifyThreat(Minecraft client) {
-        // Condition A: HurtTime rising edge (Visual/Engine indicator)
-        boolean hurtTimeTrigger = client.player.hurtTime > 0 && client.player.hurtTime > lastHurtTime;
-
-        // Condition B: Health drop (State indicator - Robust Check)
-        float currentHealth = client.player.getHealth();
-        boolean healthTrigger = currentHealth < lastHealth;
-
-        // DEBUG: Log specific health updates to verify visibility
-        if (Math.abs(currentHealth - lastHealth) > 0.01f) {
-            LOGGER.info("State Update - Health: " + lastHealth + " -> " + currentHealth + " | HurtTime: "
-                    + client.player.hurtTime);
+    private static void detectDamage(Minecraft client) {
+        DamageSource source = client.player.getLastDamageSource();
+        DamageSource fresh = source != null && source != lastSource ? source : null;
+        if (source != null) {
+            lastSource = source;
         }
-
-        if (hurtTimeTrigger || healthTrigger) {
-            float damageTaken = Math.max(0, lastHealth - currentHealth);
-            LOGGER.info("Damage Event Detected! Trigger: [HurtTime=" + hurtTimeTrigger + ", HealthDrop=" + healthTrigger
-                    + "]");
-
-            Entity attacker = getBestGuessAttacker(client);
-
-            // Tell Bea she was hurt, whoever did it. Damage from a PLAYER is a
-            // social event, not just a number going down: it means somebody made
-            // a decision about her, and she should always get to react to that.
-            broadcastCombat(client, attacker, damageTaken, currentHealth);
-
-            if (attacker == null) {
-                LOGGER.warn("Damage taken, but could not identify attacker. Scanning for nearby candidates...");
-                return;
-            }
-            long now = System.currentTimeMillis();
-            threats.hit(attacker.getId(), now);
-            if (damageTaken > 0 && Reflexes.shouldFlee(currentHealth, hasWeapon(client))) {
-                flee(client, attacker);
-                return;
-            }
-            boolean isPlayer = attacker instanceof Player;
-            if (!threats.shouldEngage(attacker.getId(), isPlayer, now)) {
-                LOGGER.info("Not fighting back against " + attacker.getName().getString() + ": "
-                        + threats.whyNot(attacker.getId(), isPlayer, now));
-                return;
-            }
-            handleValidThreat(client, attacker, damageTaken);
+        for (Hurts.Hit<DamageSource> hit : hurts.tick(fresh, client.player.getHealth())) {
+            onHit(client, hit);
         }
     }
 
-    private static void broadcastCombat(Minecraft client, Entity attacker, float damage, float health) {
+    private static void onHit(Minecraft client, Hurts.Hit<DamageSource> hit) {
+        DamageSource source = hit.source();
+        // only what the game names is to blame: a fall, lava or a drop nothing explains
+        // never lands on whoever happens to stand nearest
+        Entity attacker = source != null ? source.getEntity() : null;
+        LOGGER.info("Hurt: " + Fmt.num(hit.damage()) + " damage, " + Fmt.num(hit.health()) + " health left, "
+                + (source == null ? "no cause given by the game"
+                        : "cause " + typeId(source) + (attacker != null ? " by " + attacker.getName().getString() : "")));
+
+        // Tell Bea she was hurt, and by what. Damage from a PLAYER is a
+        // social event, not just a number going down: it means somebody made
+        // a decision about her, and she should always get to react to that.
+        broadcastCombat(client, hit);
+
+        if (!isValidThreat(attacker, client.player)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        threats.hit(attacker.getId(), now);
+        if (hit.damage() > 0 && Reflexes.shouldFlee(hit.health(), hasWeapon(client))) {
+            flee(client, attacker);
+            return;
+        }
+        boolean isPlayer = attacker instanceof Player;
+        if (!threats.shouldEngage(attacker.getId(), isPlayer, now)) {
+            LOGGER.info("Not fighting back against " + attacker.getName().getString() + ": "
+                    + threats.whyNot(attacker.getId(), isPlayer, now));
+            return;
+        }
+        handleValidThreat(client, attacker, hit.damage());
+    }
+
+    private static void broadcastCombat(Minecraft client, Hurts.Hit<DamageSource> hit) {
         JsonObject json = new JsonObject();
         json.addProperty("type", "combat");
         json.addProperty("event", "hurt");
-        json.addProperty("damage", damage);
-        json.addProperty("health", health);
+        json.addProperty("damage", hit.damage());
+        json.addProperty("health", hit.health());
         json.addProperty("ts", System.currentTimeMillis() / 1000L);
 
-        if (attacker instanceof Player) {
+        DamageSource source = hit.source();
+        if (source == null) {
+            // health went down and the game sent nothing that says why: said as such, never guessed
+            json.addProperty("source", "unknown");
+            ActionManager.broadcast(json.toString());
+            return;
+        }
+
+        JsonObject cause = new JsonObject();
+        cause.addProperty("id", typeId(source));
+        cause.addProperty("msg_id", source.type().msgId());
+        String text = deathMessage(source, client);
+        if (text != null) {
+            cause.addProperty("text", text);
+        }
+        json.add("cause", cause);
+
+        Entity by = source.getEntity();
+        Entity direct = source.getDirectEntity();
+        if (by instanceof Player) {
             json.addProperty("source", "player");
-            JsonObject by = new JsonObject();
-            by.addProperty("uuid", attacker.getUUID().toString());
-            by.addProperty("name", attacker.getName().getString());
-            by.addProperty("distance", Math.round(attacker.distanceTo(client.player) * 10.0) / 10.0);
-            json.add("by", by);
-        } else if (attacker != null) {
+            JsonObject who = describe(client, by);
+            who.addProperty("uuid", by.getUUID().toString());
+            json.add("by", who);
+        } else if (by != null) {
             json.addProperty("source", "mob");
-            JsonObject by = new JsonObject();
-            by.addProperty("name", attacker.getName().getString());
-            by.addProperty("type", attacker.getType().getDescription().getString());
-            by.addProperty("distance", Math.round(attacker.distanceTo(client.player) * 10.0) / 10.0);
-            json.add("by", by);
+            json.add("by", describe(client, by));
         } else {
-            // no attacker: fall damage, lava, drowning, starvation
+            // nobody behind it: a fall, lava, fire, drowning, starving, a cactus
             json.addProperty("source", "environment");
+        }
+        // what actually struck her, when it is not the one behind it: an arrow, a trident, a fireball
+        if (direct != null && direct != by) {
+            json.add("direct", describe(client, direct));
+        }
+        if (by == null && direct == null && source.getSourcePosition() != null) {
+            var at = source.getSourcePosition();
+            JsonObject pos = new JsonObject();
+            pos.addProperty("x", Math.round(at.x * 10.0) / 10.0);
+            pos.addProperty("y", Math.round(at.y * 10.0) / 10.0);
+            pos.addProperty("z", Math.round(at.z * 10.0) / 10.0);
+            json.add("at", pos);
         }
 
         ActionManager.broadcast(json.toString());
+    }
+
+    private static JsonObject describe(Minecraft client, Entity e) {
+        JsonObject who = new JsonObject();
+        who.addProperty("name", e.getName().getString());
+        who.addProperty("type", e.getType().getDescription().getString());
+        who.addProperty("type_id", BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
+        who.addProperty("distance", Math.round(e.distanceTo(client.player) * 10.0) / 10.0);
+        return who;
+    }
+
+    /** The damage type as the game names it: minecraft:fall, minecraft:arrow, minecraft:player_attack. */
+    public static String typeId(DamageSource source) {
+        return source.typeHolder().unwrapKey()
+                .map(key -> key.identifier().toString())
+                .orElse(source.type().msgId());
+    }
+
+    /** What the death screen would say of this blow: "Bea fell from a high place". */
+    public static String deathMessage(DamageSource source, Minecraft client) {
+        try {
+            String text = source.getLocalizedDeathMessage(client.player).getString();
+            return text == null || text.isBlank() || text.startsWith("death.") ? null : text;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static boolean hasWeapon(Minecraft client) {
@@ -166,58 +213,6 @@ public class SelfPreservationManager {
                 "fleeing: " + who,
                 "running from " + who + " at " + com.example.beacraft.utils.Fmt.num(client.player.getHealth())
                         + " health with no weapon");
-    }
-
-    private static Entity getBestGuessAttacker(Minecraft client) {
-        // 0. What the server said hit her: the damage event names the entity behind it, however far.
-        // A fall, lava or drowning names nobody, and then nobody nearby is blamed for it either
-        net.minecraft.world.damagesource.DamageSource source = client.player.getLastDamageSource();
-        if (source != null) {
-            Entity cause = source.getEntity();
-            if (cause != null && isValidThreat(cause, client.player)) {
-                LOGGER.info("Damage source names the attacker: " + cause.getName().getString());
-                return cause;
-            }
-            return null; // named, and not something to fight: never blame whoever stands nearest instead
-        }
-
-        // 1. Direct Engine Attribution
-        Entity attacker = client.player.getLastHurtByMob();
-        if (attacker != null) {
-            LOGGER.info("Engine identified attacker: " + attacker.getName().getString());
-            if (isValidThreat(attacker, client.player)) {
-                return attacker;
-            }
-        }
-
-        // 2. Guilt by Proximity (Heuristic)
-        // If engine failed, assume the closest Hostile Mob or Player is the culprit.
-        // We only check a small radius (6 blocks).
-        AABB searchBox = client.player.getBoundingBox().inflate(6.0, 4.0, 6.0);
-        List<Entity> nearby = client.level.getEntities(client.player, searchBox);
-
-        Entity bestCandidate = null;
-        double closestDist = 999.0;
-
-        for (Entity e : nearby) {
-            // Check if it is a threat (Mob/Player)
-            if (isValidThreat(e, client.player)) {
-                double dist = client.player.distanceTo(e);
-
-                // Prioritize very close entities
-                if (dist < closestDist) {
-                    closestDist = dist;
-                    bestCandidate = e;
-                }
-            }
-        }
-
-        if (bestCandidate != null) {
-            LOGGER.info("Heuristic identified attacker (Guilt by Proximity): " + bestCandidate.getName().getString()
-                    + " dist: " + closestDist);
-        }
-
-        return bestCandidate;
     }
 
     private static void handleValidThreat(Minecraft client, Entity attacker, float damageTaken) {

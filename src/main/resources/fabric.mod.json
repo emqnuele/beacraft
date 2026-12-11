@@ -10,7 +10,7 @@
   "contact": {
     "sources": "https://github.com/emqnuele"
   },
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "icon": "assets/beacraft/icon.png",
   "environment": "client",
   "entrypoints": {

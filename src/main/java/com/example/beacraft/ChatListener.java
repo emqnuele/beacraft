@@ -5,6 +5,7 @@ import com.mojang.authlib.GameProfile;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.network.chat.ChatType;
 import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
@@ -36,7 +37,8 @@ public final class ChatListener {
 
     public static void register() {
         NeoForge.EVENT_BUS.addListener(ClientChatReceivedEvent.Player.class, event -> {
-            broadcastChat("player", profileOf(event), event.getMessage().getString());
+            broadcastChat("player", profileOf(event), event.getMessage().getString(),
+                    isWhisper(event.getBoundChatType()));
         });
 
         // System lines: joins, leaves, deaths, /me. `overlay` is the action bar,
@@ -44,7 +46,7 @@ public final class ChatListener {
         NeoForge.EVENT_BUS.addListener(ClientChatReceivedEvent.System.class, event -> {
             if (event.isOverlay())
                 return;
-            broadcastChat("system", null, event.getMessage().getString());
+            broadcastChat("system", null, event.getMessage().getString(), false);
         });
 
         BeaCraftMod.LOGGER.info("ChatListener registered: Bea can hear in-game chat.");
@@ -66,7 +68,15 @@ public final class ChatListener {
         return new GameProfile(id, bound == null ? "" : bound.name().getString());
     }
 
-    private static void broadcastChat(String kind, GameProfile sender, String text) {
+    /**
+     * A whisper reads "Marco whispers to you: ..." only in English: the chat
+     * type says it in every language.
+     */
+    private static boolean isWhisper(ChatType.Bound bound) {
+        return bound != null && bound.chatType().is(ChatType.MSG_COMMAND_INCOMING);
+    }
+
+    private static void broadcastChat(String kind, GameProfile sender, String text, boolean whisper) {
         if (text == null || text.isBlank())
             return;
 
@@ -82,6 +92,8 @@ public final class ChatListener {
             author.addProperty("name", sender.getName());
             json.add("author", author);
             json.addProperty("distance", distanceTo(sender.getId().toString()));
+            if (whisper)
+                json.addProperty("whisper", true);
         }
 
         ActionManager.broadcast(json.toString());

@@ -1252,6 +1252,67 @@ def t_far(c: Ctx, row: Row) -> None:
     _unreachable_fight(c, row, (8, FEET + 5, 0))
 
 
+# --- knowing what hurt her ------------------------------------------------------------
+
+def _hurts(c: Ctx, t0: float, wait: float = 2.0) -> list[Packet]:
+    """The combat packets since t0, once the blow has had time to be told."""
+    time.sleep(wait)
+    return [q for q in c.mod.since(t0) if q.get("type") == "combat"]
+
+
+@scenario("H-fall", "hurt", "3 fall damage, a zombie standing right next to her",
+          "one combat packet: source environment, cause minecraft:fall, nobody blamed")
+def h_fall(c: Ctx, row: Row) -> None:
+    c.w.cmd("kill @e[type=zombie]")
+    c.w.cmd(f"summon zombie 1.5 {FEET} 0.5 {{NoAI:1b,PersistenceRequired:1b}}")
+    c.fresh()
+    t0 = time.time()
+    c.w.cmd(f"damage {c.w.player} 3 minecraft:fall")
+    hurts = _hurts(c, t0)
+    c.w.cmd("kill @e[type=zombie]")
+    first = hurts[0] if hurts else {}
+    row.said = json.dumps(hurts)[:300]
+    row.world = f"{len(hurts)} combat packet(s)"
+    row.ok = (len(hurts) == 1 and first.get("source") == "environment" and "by" not in first
+              and (first.get("cause") or {}).get("id") == "minecraft:fall" and first.get("damage", 0) > 0)
+
+
+@scenario("H-mob", "hurt", "one blow dealt in a zombie's name",
+          "one combat packet: source mob, by a zombie, cause minecraft:mob_attack")
+def h_mob(c: Ctx, row: Row) -> None:
+    c.w.cmd("kill @e[type=zombie]")
+    c.w.cmd(f"summon zombie 2.5 {FEET} 0.5 {{NoAI:1b,PersistenceRequired:1b,Invulnerable:1b}}")
+    c.fresh()
+    t0 = time.time()
+    c.w.cmd(f"damage {c.w.player} 2 minecraft:mob_attack by @e[type=zombie,limit=1,sort=nearest]")
+    hurts = _hurts(c, t0)
+    c.w.cmd("kill @e[type=zombie]")
+    first = hurts[0] if hurts else {}
+    row.said = json.dumps(hurts)[:300]
+    row.world = f"{len(hurts)} combat packet(s)"
+    row.ok = (len(hurts) == 1 and first.get("source") == "mob"
+              and (first.get("by") or {}).get("type_id") == "minecraft:zombie"
+              and (first.get("cause") or {}).get("id") == "minecraft:mob_attack")
+
+
+@scenario("H-arrow", "hurt", "an arrow shot in a skeleton's name",
+          "one combat packet: source mob, by the skeleton, cause minecraft:arrow")
+def h_arrow(c: Ctx, row: Row) -> None:
+    c.w.cmd("kill @e[type=skeleton]")
+    c.w.cmd(f"summon skeleton 6.5 {FEET} 0.5 {{NoAI:1b,PersistenceRequired:1b,Invulnerable:1b}}")
+    c.fresh()
+    t0 = time.time()
+    c.w.cmd(f"damage {c.w.player} 2 minecraft:arrow by @e[type=skeleton,limit=1,sort=nearest]")
+    hurts = _hurts(c, t0)
+    c.w.cmd("kill @e[type=skeleton]")
+    first = hurts[0] if hurts else {}
+    row.said = json.dumps(hurts)[:300]
+    row.world = f"{len(hurts)} combat packet(s)"
+    row.ok = (len(hurts) == 1 and first.get("source") == "mob"
+              and (first.get("by") or {}).get("type_id") == "minecraft:skeleton"
+              and (first.get("cause") or {}).get("id") == "minecraft:arrow")
+
+
 # --- mining what does not stay air ---------------------------------------------------
 
 @scenario("M-water", "mine", "mine_block stone that water flows into once it breaks",

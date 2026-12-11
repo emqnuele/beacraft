@@ -3,6 +3,8 @@ package com.example.beacraft;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -33,6 +35,9 @@ public class DeathManager {
     private static Vec3 lastDeathPos = null;
     private static String lastDimension = "";
     private static String lastKiller = "Unknown";
+    // the damage type that killed her (minecraft:fall) and what the death screen said
+    private static String lastCauseId = null;
+    private static String lastMessage = null;
     private static List<String> lastLostItems = new ArrayList<>();
     private static long lastDeathTime = 0;
 
@@ -109,14 +114,17 @@ public class DeathManager {
         String dimKey = client.level.dimension().location().toString();
         lastDimension = dimKey;
 
-        // 2. Killer
-        if (client.player.getLastHurtByMob() != null) {
-            lastKiller = client.player.getLastHurtByMob().getName().getString();
+        // 2. Killer: what the game says killed her, never who stood nearest
+        lastCauseId = null;
+        lastMessage = null;
+        DamageSource source = client.player.getLastDamageSource();
+        if (source != null) {
+            lastCauseId = SelfPreservationManager.typeId(source);
+            lastMessage = SelfPreservationManager.deathMessage(source, client);
+            Entity by = source.getEntity() != null ? source.getEntity() : source.getDirectEntity();
+            lastKiller = by != null ? by.getName().getString()
+                    : lastCauseId.substring(lastCauseId.indexOf(':') + 1).replace('_', ' ');
         } else {
-            // Try to infer from recent damage source if accessible, but client-side is
-            // limited.
-            // We use "Unknown" or infer from SelfPreservation if needed, but "Unknown" is
-            // safe default.
             lastKiller = "Unknown";
         }
 
@@ -150,6 +158,12 @@ public class DeathManager {
 
         JsonObject details = new JsonObject();
         details.addProperty("cause", lastKiller);
+        if (lastCauseId != null) {
+            details.addProperty("cause_id", lastCauseId);
+        }
+        if (lastMessage != null) {
+            details.addProperty("message", lastMessage);
+        }
 
         JsonObject pos = new JsonObject();
         if (lastDeathPos != null) {
@@ -200,6 +214,12 @@ public class DeathManager {
         JsonObject json = new JsonObject();
         json.addProperty("timestamp", lastDeathTime);
         json.addProperty("killer", lastKiller);
+        if (lastCauseId != null) {
+            json.addProperty("cause_id", lastCauseId);
+        }
+        if (lastMessage != null) {
+            json.addProperty("message", lastMessage);
+        }
         json.addProperty("dimension", lastDimension);
 
         JsonObject pos = new JsonObject();

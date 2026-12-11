@@ -1,5 +1,6 @@
 package com.example.beacraft.skills;
 
+import com.example.beacraft.utils.Builds;
 import com.example.beacraft.utils.Fmt;
 import com.example.beacraft.utils.Gaze;
 import com.example.beacraft.utils.Hands;
@@ -83,6 +84,10 @@ public class MineSkill implements Skill {
     private int answerTicks;
     private int rollbacks;
     private int protectedBlocks;
+    // her own mining (not a cell cleared for a path or a build): someone's place is left alone
+    private boolean guarded;
+    // blocks of the tree or vein left because they were part of someone's build
+    private int spared;
     // what the target was when she started on it, and what sat on top of it
     private net.minecraft.world.level.block.Block breaking;
     private net.minecraft.world.level.block.Block onTop;
@@ -127,18 +132,49 @@ public class MineSkill implements Skill {
         }
         kind = Hands.id(first);
         before = com.example.beacraft.utils.Inventories.counts(client.player.getInventory());
-        if (vein && (kind.endsWith("_log") || kind.endsWith("_ore") || kind.endsWith("_stem"))) {
-            String family = family(kind);
-            queue.addAll(VeinSearch.connected(start,
-                    p -> family.equals(family(Hands.id(client.level.getBlockState(p)))), VeinSearch.MAX_BLOCKS));
-            if (queue.size() > 1) {
-                log.add("found " + queue.size() + " connected " + kind);
-            }
-        } else {
+        if (!vein) {
+            // a cell of a path, a pillar or a build: the skill that asked has already decided
             queue.add(start);
+            total = 1;
+            state = State.PREPARE;
+            return;
+        }
+        // her own mining: a tree or a vein, and never a piece of someone's place
+        guarded = true;
+        boolean anyway = params.has("anyway") && params.get("anyway").getAsBoolean();
+        List<BlockPos> blocks = veinOf(client, start);
+        Builds.World world = MinecraftWorldOracle.builds(client);
+        String whose = anyway ? null : Builds.whose(start, blocks, world);
+        if (whose != null) {
+            fail("FAILURE_SOMEONES_BUILD", kind + " at " + Fmt.pos(start) + " " + whose + ". Leave it be. "
+                    + "If it is yours, or its owner asked you to, mine_block it again with anyway: true.");
+            return;
+        }
+        List<BlockPos> fair = Builds.fair(blocks, world);
+        // asked for anyway: that block, but still none of the house around it
+        fair.remove(start);
+        queue.add(start);
+        queue.addAll(fair);
+        spared = blocks.size() - queue.size();
+        if (queue.size() > 1) {
+            log.add("found " + queue.size() + " connected " + kind);
+        }
+        if (spared > 0) {
+            log.add("left " + spared + " of them alone: part of someone's build");
         }
         total = queue.size();
         state = State.PREPARE;
+    }
+
+    /** The block at {@code start} and, for a log or an ore, the rest of its tree or vein. */
+    public static List<BlockPos> veinOf(Minecraft client, BlockPos start) {
+        String kind = Hands.id(client.level.getBlockState(start));
+        if (!(kind.endsWith("_log") || kind.endsWith("_ore") || kind.endsWith("_stem"))) {
+            return new ArrayList<>(List.of(start));
+        }
+        String family = family(kind);
+        return VeinSearch.connected(start,
+                p -> family.equals(family(Hands.id(client.level.getBlockState(p)))), VeinSearch.MAX_BLOCKS);
     }
 
     /** oak_log and stripped oak belong to one tree; iron_ore and deepslate_iron_ore to one vein. */
@@ -407,6 +443,8 @@ public class MineSkill implements Skill {
         if (now.getBlock() == breaking && !refill(client)) {
             if (++rollbacks >= MAX_ROLLBACKS) {
                 protectedBlocks++;
+                // a claim or spawn protection: a build here would be refused too
+                MinecraftWorldOracle.footprints(client).refusedAt(target);
                 otherMisses.add("the server put " + breakingId() + " at " + Fmt.pos(target) + " back " + rollbacks
                         + " times: it is protected here");
                 drop();
@@ -499,6 +537,9 @@ public class MineSkill implements Skill {
         if (!outOfReach.isEmpty()) {
             parts.add(outOfReach.size() + " left out of reach at " + positions(outOfReach));
         }
+        if (spared > 0) {
+            parts.add(spared + " more left alone because they are part of someone's build");
+        }
         parts.addAll(otherMisses);
         if (blocksMined == 0) {
             result = !outOfReach.isEmpty() && otherMisses.isEmpty() ? "FAILURE_UNREACHABLE"
@@ -540,7 +581,9 @@ public class MineSkill implements Skill {
 
     /** Could she break what is in the way, standing in {@code feet}: not protected, not unbreakable, not her floor. */
     private boolean canClear(WorldOracle world, BlockPos inTheWay, BlockPos feet) {
-        return cleared < MAX_CLEARED && !inTheWay.equals(feet.below()) && Double.isFinite(world.breakCost(inTheWay));
+        return cleared < MAX_CLEARED && !inTheWay.equals(feet.below()) && Double.isFinite(world.breakCost(inTheWay))
+                // a lantern under the beam, a pane in front of the log: not hers to take down
+                && !(guarded && Builds.someones(inTheWay, MinecraftWorldOracle.builds(Minecraft.getInstance())) != null);
     }
 
     /** From {@code feet}, is the target in sight, or only behind something she may break? */

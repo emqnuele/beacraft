@@ -107,6 +107,7 @@ public class Placer implements Skill {
     private BlockState makesInstead;
     private Click chosen;
     private final Set<Direction> refusedFaces = new HashSet<>();
+    private boolean refused;
     private int walks;
     private int clicks;
     private int selects;
@@ -128,6 +129,11 @@ public class Placer implements Skill {
     }
 
     /** Placed with every property asked for (false when, say, a door went in facing the wrong way). */
+    /** The server took the block back: the land is protected, not the spot badly chosen. */
+    public boolean refusedByServer() {
+        return refused;
+    }
+
     public boolean exact() {
         return exact;
     }
@@ -218,6 +224,8 @@ public class Placer implements Skill {
         if (anywhere.isEmpty()) {
             if (!refusedFaces.isEmpty()) {
                 // it went in from here and the server took it back: support was never the problem
+                refused = true;
+                MinecraftWorldOracle.footprints(client).refusedAt(pos);
                 fail("FAILURE_NOT_PLACED", "the server refused " + spec.name() + " at " + Fmt.pos(pos)
                         + " from every side she could click (protected ground, or someone's claim).");
                 return;
@@ -701,6 +709,7 @@ public class Placer implements Skill {
             String against = chosen.support().equals(pos) ? "" : " against " + Hands.id(client.level.getBlockState(
                     chosen.support())) + " " + chosen.face().getName() + " of it";
             log.add("placed " + Hands.id(now) + " at " + Fmt.pos(pos) + against);
+            mine(client, now);
             finish("SUCCESS", "placed " + Hands.id(now) + " at " + Fmt.pos(pos) + how + ".");
             return;
         }
@@ -710,9 +719,24 @@ public class Placer implements Skill {
             state = State.CHECK;
             return;
         }
+        if (now.canBeReplaced()) {
+            refused = true;
+            MinecraftWorldOracle.footprints(client).refusedAt(pos);
+        }
         fail("FAILURE_NOT_PLACED", now.canBeReplaced()
                 ? "the server did not accept " + spec.name() + " at " + Fmt.pos(pos) + "."
                 : Hands.id(now) + " is at " + Fmt.pos(pos) + " instead of " + spec.name() + ".");
+    }
+
+    /** Hers now, with the other half of a door or a bed: her own table is no one's house. */
+    private void mine(Minecraft client, BlockState now) {
+        Footprints footprints = MinecraftWorldOracle.footprints(client);
+        footprints.placed(pos);
+        for (Direction d : Direction.values()) {
+            if (client.level.getBlockState(pos.relative(d)).getBlock() == now.getBlock()) {
+                footprints.placed(pos.relative(d));
+            }
+        }
     }
 
     // --- the answer -------------------------------------------------------------

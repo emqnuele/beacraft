@@ -350,7 +350,7 @@ def e8(c: Ctx, row: Row) -> None:
     for cell in TRUNK:
         c.w.set_block(cell, "oak_log")
     c.fresh()
-    p, row.seconds = c.run("mine_block", timeout=60.0, x=5, y=FEET, z=0)
+    p, row.seconds = c.run("mine_block", anyway=True, timeout=60.0, x=5, y=FEET, z=0)
     time.sleep(1.5)
     left = c.w.placed(TRUNK, "oak_log")
     got = c.w.count("oak_log")
@@ -1205,7 +1205,7 @@ def p_build(c: Ctx, row: Row) -> None:
                            ops=[{"op": "fill", "from": [0, 0, 0], "to": [2, 0, 0], "block": "cobblestone"}])
     placed = c.w.placed([(1, FEET, 2), (2, FEET, 2), (3, FEET, 2)], "cobblestone")
     row.said, row.world = text_of(p), f"placed {placed}/3"
-    row.ok = placed == 0 and result_of(p) == "FAILURE_NOTHING_BUILT"
+    row.ok = placed == 0 and result_of(p) == "FAILURE_PROTECTED_LAND"
 
 
 # --- a fight that goes nowhere ---------------------------------------------------
@@ -1374,7 +1374,7 @@ def l_leaves(c: Ctx, row: Row) -> None:
           "SUCCESS: all 4 logs mined and carried, the canopy only opened where it was in the way")
 def l_tree(c: Ctx, row: Row) -> None:
     trunk = [(4, y, 0) for y in range(FEET, FEET + 4)]
-    c.w.fill((3, FEET + 2, -1), (5, FEET + 4, 1), "oak_leaves[persistent=true]")
+    c.w.fill((3, FEET + 2, -1), (5, FEET + 4, 1), "oak_leaves[persistent=false]")
     for cell in trunk:
         c.w.set_block(cell, "oak_log")
     c.fresh()

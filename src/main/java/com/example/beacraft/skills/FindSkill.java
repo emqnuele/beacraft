@@ -1,6 +1,8 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.ActionManager;
+import com.example.beacraft.utils.Builds;
+import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.InventoryTracker;
 import com.example.beacraft.utils.MinecraftWorldOracle;
 import com.example.beacraft.utils.SmartBlockMatcher;
@@ -61,6 +63,8 @@ public class FindSkill implements Skill {
     private int collectedBefore;
     private java.util.Map<String, Integer> carriedAtStart = java.util.Map.of();
     private final Set<BlockPos> unreachable = new HashSet<>();
+    // blocks of someone's build: a wall of stripped logs, a tree beside a door
+    private final Set<BlockPos> spared = new HashSet<>();
     private final List<String> log = new ArrayList<>();
     private long startedAt;
     private String result = "SUCCESS";
@@ -111,7 +115,7 @@ public class FindSkill implements Skill {
         WorldOracle world = new MinecraftWorldOracle(client);
         while (currentRadius <= limit && checked < BLOCKS_PER_TICK) {
             List<BlockPos> matches = scanShell(client, center, currentRadius);
-            matches.removeIf(unreachable::contains);
+            matches.removeIf(p -> unreachable.contains(p) || spared.contains(p));
             checked += shellVolume(currentRadius);
             if (!matches.isEmpty()) {
                 // a block with open air beside it before a buried one: the buried
@@ -119,8 +123,13 @@ public class FindSkill implements Skill {
                 Vec3 ref = Vec3.atCenterOf(center);
                 matches.sort(Comparator.comparing((BlockPos p) -> !StandingSpots.exposed(p, world))
                         .thenComparingDouble(p -> Vec3.atCenterOf(p).distanceToSqr(ref)));
-                startMining(client, matches.get(0));
-                return;
+                BlockPos fair = firstFair(client, matches);
+                if (fair != null) {
+                    startMining(client, fair);
+                    return;
+                }
+                continue; // all of this shell was someone's: the same shell again finds what is left
+
             }
             currentRadius++;
         }
@@ -133,6 +142,28 @@ public class FindSkill implements Skill {
             }
             conclude(client);
         }
+    }
+
+    /**
+     * The first of {@code matches} that is no part of someone's place. The rest of a house is
+     * set aside with the block, and never looked at again: one door shields a whole wall.
+     */
+    private BlockPos firstFair(Minecraft client, List<BlockPos> matches) {
+        Builds.World world = MinecraftWorldOracle.builds(client);
+        for (BlockPos p : matches) {
+            if (spared.contains(p)) {
+                continue;
+            }
+            List<BlockPos> vein = MineSkill.veinOf(client, p);
+            if (Builds.whose(p, vein, world) == null) {
+                return p;
+            }
+            spared.add(p);
+            // the tree goes with its log; of an ore vein only what a house reaches
+            spared.addAll(Builds.trunk(Hands.id(client.level.getBlockState(p))) ? vein
+                    : vein.stream().filter(v -> Builds.someones(v, world) != null).toList());
+        }
+        return null;
     }
 
     private void startMining(Minecraft client, BlockPos pos) {
@@ -196,7 +227,8 @@ public class FindSkill implements Skill {
     private void conclude(Minecraft client) {
         int collected = tracker.getCollectedCount();
         long seconds = (System.currentTimeMillis() - startedAt) / 1000;
-        String skipped = unreachable.isEmpty() ? "" : "; skipped " + unreachable.size() + " out of reach";
+        String skipped = (unreachable.isEmpty() ? "" : "; skipped " + unreachable.size() + " out of reach")
+                + (spared.isEmpty() ? "" : "; left " + spared.size() + " alone that are part of someone's build");
         String code;
         String what;
         if (collected >= targetCount) {
@@ -316,6 +348,7 @@ public class FindSkill implements Skill {
         json.addProperty("total_collected", tracker != null ? tracker.getCollectedCount() : 0);
         json.addProperty("blocks_mined", blocksMined);
         json.addProperty("skipped_unreachable", unreachable.size());
+        json.addProperty("left_to_owners", spared.size());
         json.addProperty("message", message);
         return json;
     }

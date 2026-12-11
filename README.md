@@ -4,6 +4,14 @@ Fabric client mod for Minecraft `26.2` that exposes a local WebSocket server
 and executes AI-driven actions ("skills") in game — a WebSocket-driven agent
 controller.
 
+It is the Minecraft side of [ProjectBEA](https://github.com/emqnuele/projectBEA):
+the brain lives there, and [its Minecraft docs](https://projectbea.emqnuele.dev/docs/skills/minecraft)
+explain how the two talk. Jars are on [Modrinth](https://modrinth.com/project/projectbea).
+
+One branch per loader and game version: `main` (Fabric 26.2), `forge/26.2`,
+`neoforge/26.2` and `neoforge/1.21.1`. `mc/26.1` and `mc/1.21.1` are older
+Fabric lines that no longer get updates.
+
 - **Author:** `emqnuele`
 - **Version:** `3.2.0`
 - **Minecraft:** `26.2` · **Loader:** Fabric · **Java:** `25`

@@ -8,7 +8,8 @@
     "emqnuele"
   ],
   "contact": {
-    "sources": "https://github.com/emqnuele"
+    "sources": "https://github.com/emqnuele/beacraft",
+    "issues": "https://github.com/emqnuele/beacraft/issues"
   },
   "license": "AGPL-3.0-only",
   "icon": "assets/beacraft/icon.png",

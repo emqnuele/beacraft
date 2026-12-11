@@ -112,9 +112,11 @@ Switch it in game with `/beacraft baritone off\|plan\|full`, and `/beacraft
 baritone` on its own reports what is active. Baritone's path and goal lines are
 off unless `baritoneDebugRender` is set.
 
-Baritone is LGPL-3.0 and BeaCraft is MIT. Since Baritone is never shipped here —
+Baritone is LGPL-3.0 and BeaCraft is AGPL-3.0. Since Baritone is never shipped here —
 the player installs it, and `libs/baritone-api-*.jar` is compile-only — the two
-stay comfortably apart. Rebuild that jar with `make baritone-api`.
+stay comfortably apart. The jar is not committed: `make build` and the
+other targets that compile build it on first use, and `make baritone-api`
+rebuilds it.
 
 ## Install
 

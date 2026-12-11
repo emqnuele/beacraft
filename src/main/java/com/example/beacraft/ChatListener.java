@@ -1,5 +1,6 @@
 package com.example.beacraft;
 
+import com.example.beacraft.utils.GameNotices;
 import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
 
@@ -9,8 +10,8 @@ import net.minecraft.network.chat.ChatType;
 import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -30,8 +31,13 @@ public final class ChatListener {
     private ChatListener() {
     }
 
-    /** Players seen in the tab list on the last check, for join/leave diffing. */
-    private static final Set<String> knownPlayers = new HashSet<>();
+    /**
+     * Players seen in the tab list on the last check, uuid to name, for
+     * join/leave diffing. The name is kept because whoever left is no longer on
+     * the tab list to ask: a leave used to go out nameless and read
+     * "8dbe006b left the server".
+     */
+    private static final Map<String, String> knownPlayers = new HashMap<>();
 
     private static boolean rosterPrimed = false;
 
@@ -44,6 +50,8 @@ public final class ChatListener {
         // System lines: joins, leaves, deaths, /me. `overlay` is the action bar,
         // which is UI feedback and not something anybody said.
         NeoForge.EVENT_BUS.addListener(ClientChatReceivedEvent.System.class, event -> {
+            // a skill that just acted reads it: "you can sleep only at night" is the action bar
+            GameNotices.heard(event.getMessage().getString());
             if (event.isOverlay())
                 return;
             broadcastChat("system", null, event.getMessage().getString(), false);
@@ -128,30 +136,32 @@ public final class ChatListener {
         if (client.getConnection() == null)
             return;
 
-        Set<String> current = new HashSet<>();
+        Map<String, String> current = new HashMap<>();
         for (PlayerInfo entry : client.getConnection().getOnlinePlayers()) {
             GameProfile profile = entry.getProfile();
             if (profile == null || profile.getId() == null)
                 continue;
             String uuid = profile.getId().toString();
-            current.add(uuid);
+            String name = profile.getName() == null ? "" : profile.getName();
+            // a profile not filled in yet keeps the name already known
+            current.put(uuid, name.isEmpty() ? knownPlayers.getOrDefault(uuid, "") : name);
             // the first pass only learns who is already here: announcing every
             // one of them as a join would be a lie
-            if (rosterPrimed && !knownPlayers.contains(uuid)) {
+            if (rosterPrimed && !knownPlayers.containsKey(uuid)) {
                 broadcastPlayerEvent("join", uuid, profile.getName());
             }
         }
 
         if (rosterPrimed) {
-            for (String uuid : knownPlayers) {
-                if (!current.contains(uuid)) {
-                    broadcastPlayerEvent("leave", uuid, "");
+            for (Map.Entry<String, String> known : knownPlayers.entrySet()) {
+                if (!current.containsKey(known.getKey())) {
+                    broadcastPlayerEvent("leave", known.getKey(), known.getValue());
                 }
             }
         }
 
         knownPlayers.clear();
-        knownPlayers.addAll(current);
+        knownPlayers.putAll(current);
         rosterPrimed = true;
     }
 

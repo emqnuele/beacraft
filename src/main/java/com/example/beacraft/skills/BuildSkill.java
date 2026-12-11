@@ -87,6 +87,9 @@ public class BuildSkill implements Skill {
     private final Map<BlockPos, String> failed = new LinkedHashMap<>();
     private final List<String> wrongState = new ArrayList<>();
     private final List<String> leftAlone = new ArrayList<>();
+    private com.example.beacraft.utils.Footprints footprints;
+    // the server took back the first block she set: stop, it is someone's land
+    private BlockPos landRefused;
 
     private final Set<BlockPos> outOfReach = new java.util.LinkedHashSet<>();
     private final Set<BlockPos> scaffoldTried = new HashSet<>();
@@ -141,6 +144,16 @@ public class BuildSkill implements Skill {
         java.util.Set<net.minecraft.world.level.block.Block> keep =
                 com.example.beacraft.utils.MinecraftWorldOracle.protectedSet(client.level);
         boolean dryRun = params.has("dry_run") && params.get("dry_run").getAsBoolean();
+        footprints = com.example.beacraft.utils.MinecraftWorldOracle.footprints(client);
+        // the server already refused her on this land: say so before a single block goes down
+        BlockPos refusedCell = footprints.firstRefused(cells.keySet());
+        if (refusedCell != null && !dryRun) {
+            fail("FAILURE_PROTECTED_LAND", "the build reaches " + Fmt.pos(refusedCell) + ", on land where the server "
+                    + "already refused your blocks (someone's claim, or spawn protection): nothing was built. "
+                    + "Build somewhere else.");
+            return;
+        }
+        com.example.beacraft.utils.Builds.World builds = com.example.beacraft.utils.MinecraftWorldOracle.builds(client);
 
         Map<BlockPos, String> toPlace = new LinkedHashMap<>();
         int alreadyOk = 0;
@@ -152,8 +165,9 @@ public class BuildSkill implements Skill {
                 alreadyOk++;
                 continue;
             }
-            // someone's door, chest or bed stays unless the build says "all"
-            boolean guarded = !clearProtected && keep.contains(now.getBlock());
+            // someone's door, chest or bed stays unless the build says "all"; so does their house around it
+            boolean guarded = !clearProtected && (keep.contains(now.getBlock())
+                    || !now.canBeReplaced() && com.example.beacraft.utils.Builds.someones(p, builds) != null);
             if (target.equals("air")) {
                 if (now.getFluidState().isEmpty() || !now.canBeReplaced()) {
                     if (clearAir && !guarded) {
@@ -297,6 +311,11 @@ public class BuildSkill implements Skill {
         if (!leftAlone.isEmpty()) {
             parts.add(leftAlone.size() + " cells hold something else and stay as they are: " + list(leftAlone));
         }
+        BlockPos refusedCell = footprints.firstRefused(cells.keySet());
+        if (refusedCell != null) {
+            parts.add("the server already refused your blocks on the land of " + Fmt.pos(refusedCell)
+                    + " (a claim, or spawn protection): build would stop at once");
+        }
         message = String.join("; ", parts) + ".";
         state = State.FINISHED;
     }
@@ -414,6 +433,12 @@ public class BuildSkill implements Skill {
             }
             settle(placer);
             placer = null;
+            if (landRefused != null) {
+                fail("FAILURE_PROTECTED_LAND", "the server took back the first block at " + Fmt.pos(landRefused)
+                        + ": this land is protected (someone's claim, or spawn protection) "
+                        + "and nothing was built. Build somewhere else.");
+                return;
+            }
         }
         BlockPos next = next(client);
         if (next == null) {
@@ -431,6 +456,10 @@ public class BuildSkill implements Skill {
             return;
         }
         todo.remove(next);
+        if (footprints.refused(next)) {
+            failed.put(next, "on land where the server refuses your blocks");
+            return;
+        }
         BlockSpec spec = specs.get(next);
         if (exhausted.contains(spec.name())) {
             missing.merge(spec.name(), 1, Integer::sum);
@@ -505,7 +534,17 @@ public class BuildSkill implements Skill {
                 exhausted.add(spec.name());
                 missing.merge(spec.name(), 1, Integer::sum);
             }
-            case "FAILURE_OUT_OF_REACH", "FAILURE_NOT_PLACED", "FAILURE_NO_SUPPORT", "FAILURE_BODY_IN_THE_WAY" -> {
+            case "FAILURE_NOT_PLACED" -> {
+                failed.put(p.pos(), p.message());
+                if (p.refusedByServer() && done == 0) {
+                    // the very first block taken back: the land is not hers to build on, and every
+                    // other block would go the same way. Better told now than after the whole build
+                    landRefused = p.pos();
+                } else if (pass < PASSES) {
+                    retry.add(p.pos());
+                }
+            }
+            case "FAILURE_OUT_OF_REACH", "FAILURE_NO_SUPPORT", "FAILURE_BODY_IN_THE_WAY" -> {
                 failed.put(p.pos(), p.message());
                 if (pass < PASSES) {
                     retry.add(p.pos());

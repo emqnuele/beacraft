@@ -65,19 +65,29 @@ public final class HandRecipe {
         return out;
     }
 
-    /** The recipe for what she asked for: one she can make now first, then one that needs no table. */
-    public static HandRecipe find(Minecraft client, String query, Map<String, Integer> have) {
-        HandRecipe best = null;
-        int bestRank = Integer.MAX_VALUE;
-        for (HandRecipe recipe : all(client, query)) {
-            int rank = (RecipeCalculator.maxCraftable(recipe.requirements(), have) > 0 ? 0 : 2)
-                    + (recipe.fits(2, 2) ? 0 : 1);
-            if (rank < bestRank) {
-                best = recipe;
-                bestRank = rank;
-            }
+    /** The items each cell takes, "minecraft:cobblestone", in the recipe's order; null for an empty cell. */
+    public List<List<String>> options() {
+        List<List<String>> out = new ArrayList<>();
+        for (Ingredient cell : cells) {
+            out.add(cell == null ? null : cell.items()
+                    .map(h -> BuiltInRegistries.ITEM.getKey(h.value()).toString()).toList());
         }
-        return best;
+        return out;
+    }
+
+    /** Whether she can make it at least once with what she has. */
+    public boolean feasible(Map<String, Integer> have) {
+        return RecipeCalculator.maxCraftable(requirements(), have) > 0;
+    }
+
+    /** Every recipe for what she asked for that she knows by heart; the game's own, all of them. */
+    public static List<HandRecipe> candidates(Minecraft client, String query) {
+        return all(client, query);
+    }
+
+    /** The game's own recipe: on this version they all are, read from the game's jar. */
+    public boolean vanilla() {
+        return true;
     }
 
     private static List<HandRecipe> all(Minecraft client, String query) {

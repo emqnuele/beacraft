@@ -8,6 +8,7 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.LeavesBlock;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -36,9 +37,77 @@ public final class MinecraftWorldOracle implements WorldOracle {
     private static java.lang.ref.WeakReference<Level> resolvedFor = new java.lang.ref.WeakReference<>(null);
     private static Set<Block> resolved = Set.of();
 
+    // what digging through a block near someone's door, bed or chest costs, in walked blocks:
+    // not forbidden (she must never be walled in), but a long way round comes first
+    static final double NEAR_HOME_COST = 40.0;
+
+    private final Homes homes;
+
     public MinecraftWorldOracle(Minecraft client) {
         this.world = client.level;
         this.player = client.player;
+        this.homes = client.level != null ? new Homes(builds(client)) : null;
+    }
+
+    /** The world as {@link Builds} asks it, over this level and what she set down in it herself. */
+    public static Builds.World builds(Minecraft client) {
+        Level level = client.level;
+        Footprints mine = footprints(client);
+        Set<Block> markers = markerSet(level);
+        return new Builds.World() {
+            @Override
+            public String id(BlockPos pos) {
+                return Hands.id(level.getBlockState(pos));
+            }
+
+            @Override
+            public boolean marker(BlockPos pos) {
+                return markers.contains(level.getBlockState(pos).getBlock());
+            }
+
+            @Override
+            public boolean hers(BlockPos pos) {
+                return mine.hers(pos);
+            }
+
+            @Override
+            public boolean grownLeaves(BlockPos pos) {
+                BlockState s = level.getBlockState(pos);
+                if (s.is(BlockTags.LEAVES)) {
+                    return !s.hasProperty(LeavesBlock.PERSISTENT) || !s.getValue(LeavesBlock.PERSISTENT);
+                }
+                // a nether fungus grows wart blocks and shroomlights where a tree grows leaves
+                return s.is(BlockTags.WART_BLOCKS) || s.is(Blocks.SHROOMLIGHT);
+            }
+        };
+    }
+
+    /** What she learned of the ground of the world she is in. */
+    public static Footprints footprints(Minecraft client) {
+        return Footprints.of(com.example.beacraft.GameStateGatherer.worldKey(client));
+    }
+
+    /**
+     * Which blocks lie near someone's door, bed or chest, worked out per 8x8x8 cell the first
+     * time a path asks: a path asks about thousands of blocks, and a cell is scanned once.
+     */
+    static final class Homes {
+        private static final int CELL = 8;
+        private final Builds.World world;
+        private final java.util.Map<Long, java.util.List<BlockPos>> cells = new java.util.HashMap<>();
+
+        Homes(Builds.World world) {
+            this.world = world;
+        }
+
+        boolean nearHome(BlockPos pos) {
+            long key = BlockPos.asLong(pos.getX() >> 3, pos.getY() >> 3, pos.getZ() >> 3);
+            java.util.List<BlockPos> markers = cells.computeIfAbsent(key, k -> {
+                BlockPos lo = new BlockPos(pos.getX() & ~(CELL - 1), pos.getY() & ~(CELL - 1), pos.getZ() & ~(CELL - 1));
+                return Builds.markersAround(java.util.List.of(lo, lo.offset(CELL - 1, CELL - 1, CELL - 1)), world);
+            });
+            return !markers.isEmpty() && Builds.near(pos, markers) != null;
+        }
     }
 
     @Override
@@ -99,6 +168,9 @@ public final class MinecraftWorldOracle implements WorldOracle {
         if (protectedSet(world).contains(state.getBlock())) {
             return Double.POSITIVE_INFINITY; // someone built it to use: a path goes round it
         }
+        if (homes != null && homes.nearHome(pos)) {
+            return NEAR_HOME_COST; // a wall of someone's house: a long walk round is better
+        }
         // accounts for the tool in hand, enchantments, footing and haste
         float progressPerTick = state.getDestroyProgress(player, world, pos);
         if (progressPerTick <= 0.0f) {
@@ -127,9 +199,34 @@ public final class MinecraftWorldOracle implements WorldOracle {
         return resolved;
     }
 
+    // what people set down to live with, resolved once per world like the protected set
+    private static java.lang.ref.WeakReference<Level> markersFor = new java.lang.ref.WeakReference<>(null);
+    private static Set<Block> markers = Set.of();
+
+    /** Every block {@link Builds#MARKERS} names, in this world. */
+    public static synchronized Set<Block> markerSet(Level level) {
+        if (level != markersFor.get()) {
+            ProtectedBlocks rules = new ProtectedBlocks(Builds.MARKERS);
+            Set<Block> out = new HashSet<>();
+            for (Block b : BuiltInRegistries.BLOCK) {
+                BlockState s = b.defaultBlockState();
+                String id = BuiltInRegistries.BLOCK.getKey(b).getPath();
+                Predicate<String> tagged = tag -> s.is(TagKey.create(Registries.BLOCK, Identifier.parse(tag)));
+                if (rules.protects(id, tagged) || rules.protects(Hands.id(s), tagged)) {
+                    out.add(b);
+                }
+            }
+            markers = Set.copyOf(out);
+            markersFor = new java.lang.ref.WeakReference<>(level);
+        }
+        return markers;
+    }
+
     /** Forget the world the set was resolved for: the agent left, the next world resolves its own. */
     public static synchronized void forget() {
         resolvedFor = new java.lang.ref.WeakReference<>(null);
         resolved = Set.of();
+        markersFor = new java.lang.ref.WeakReference<>(null);
+        markers = Set.of();
     }
 }

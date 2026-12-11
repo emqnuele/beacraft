@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a BeaCraft build to Modrinth and to the projectBEA GitHub releases.
+"""Publish a BeaCraft build to Modrinth and to the BeaCraft GitHub releases.
 
     tools/publish.py --dry-run          # show exactly what would be sent
     tools/publish.py                    # modrinth + github
@@ -30,8 +30,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent.parent
 MODRINTH_API = "https://api.modrinth.com/v2"
 MODRINTH_SLUG = "projectbea"
-GITHUB_REPO = "emqnuele/projectBEA"
-USER_AGENT = "emqnuele/projectbea/publish (github.com/emqnuele/projectBEA)"
+GITHUB_REPO = "emqnuele/beacraft"
+USER_AGENT = "emqnuele/beacraft/publish (github.com/emqnuele/beacraft)"
 
 
 # --- what we are publishing -------------------------------------------------
@@ -179,7 +179,14 @@ def fix_legacy_game_versions(game_version: str, dry_run: bool) -> None:
 # --- github -----------------------------------------------------------------
 
 def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bool) -> None:
-    tag = f"mc-mod-v{version}"
+    tag = f"v{version}"
+    # the tag marks the commit the jar was built from, so that commit must be on github
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
+                            text=True, check=True).stdout.strip()
+    pushed = subprocess.run(["git", "branch", "-r", "--contains", commit], cwd=ROOT,
+                            capture_output=True, text=True, check=True).stdout.strip()
+    if not pushed and not dry_run:
+        sys.exit(f"{commit[:7]} is not on GitHub yet. Push the branch first.")
     existing = subprocess.run(["gh", "release", "view", tag, "-R", GITHUB_REPO],
                               capture_output=True, text=True)
     if existing.returncode == 0:
@@ -191,9 +198,9 @@ def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bo
 
     command = [
         "gh", "release", "create", tag, "-R", GITHUB_REPO,
-        "--title", f"Minecraft Mod v{version}", "--notes-file", str(notes),
-        # latest on projectBEA is the app's release, never a jar
-        "--latest=false",
+        "--title", f"BeaCraft v{version}", "--notes-file", str(notes),
+        "--target", commit,
+        "--latest",
         *[str(asset) for asset in assets],
     ]
     if dry_run:
@@ -203,7 +210,8 @@ def publish_github(version: str, assets: list[Path], changelog: str, dry_run: bo
     subprocess.run(command, check=True)
     print(f"GitHub: https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
     print(f"Now point projectBEA's README.md and docs/skills/minecraft.md at "
-          f"releases/tag/{tag.replace('+', '%2B')}: the jar links are pinned by hand.")
+          f"github.com/{GITHUB_REPO}/releases/tag/{tag.replace('+', '%2B')}: "
+          f"the jar links are pinned by hand.")
 
 
 # --- entry point ------------------------------------------------------------

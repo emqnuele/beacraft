@@ -1,7 +1,7 @@
 modLoader="javafml"
 loaderVersion="[1,)"
 license="AGPL-3.0-only"
-issueTrackerURL="https://github.com/emqnuele"
+issueTrackerURL="https://github.com/emqnuele/beacraft/issues"
 
 [[mods]]
 modId="${mod_id}"
@@ -9,7 +9,7 @@ version="${mod_version}"
 displayName="BeaCraft Client Agent"
 authors="emqnuele"
 iconFile="assets/beacraft/icon.png"
-displayURL="https://github.com/emqnuele"
+displayURL="https://github.com/emqnuele/beacraft"
 description='''
 WebSocket-driven AI agent controller for Minecraft (NeoForge ${minecraft_version}).
 '''

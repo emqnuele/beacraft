@@ -9,6 +9,8 @@ JDK_DIR      := $(CURDIR)/.jdk
 JAVA_HOME    := $(JDK_DIR)/current
 JAVA         := $(JAVA_HOME)/bin/java
 GRADLEW      := JAVA_HOME="$(JAVA_HOME)" ./gradlew
+MC_VERSION   := $(shell grep -E '^minecraft_version=' gradle.properties | cut -d= -f2 | tr -d '\r')
+BARITONE_JAR := libs/baritone-api-$(MC_VERSION).jar
 
 export JAVA_HOME
 
@@ -51,12 +53,12 @@ setup:
 
 ## compile: compila le classi (senza creare il jar)
 .PHONY: compile
-compile: setup
+compile: setup $(BARITONE_JAR)
 	@$(GRADLEW) classes
 
 ## test: esegue i test unitari (pathfinding)
 .PHONY: test
-test: setup
+test: setup $(BARITONE_JAR)
 	@$(GRADLEW) test
 
 ## baritone-api: ricompila il jar dell'API di Baritone in libs/ (serve solo per compilare)
@@ -72,9 +74,13 @@ baritone-api: setup
 	rm -rf "$$tmp"; \
 	echo ">> libs/baritone-api-$$mcv.jar pronto"
 
+# the api jar is not committed: whatever compiles builds it once
+$(BARITONE_JAR):
+	@$(MAKE) --no-print-directory baritone-api
+
 ## build: build completa + jar della mod
 .PHONY: build
-build: setup
+build: setup $(BARITONE_JAR)
 	@$(GRADLEW) build
 	@echo ">> jar prodotti in build/libs:"
 	@ls -1 build/libs/*.jar 2>/dev/null || true
@@ -86,7 +92,7 @@ jar:
 
 ## run: avvia Minecraft con la mod (client NeoForge)
 .PHONY: run
-run: setup
+run: setup $(BARITONE_JAR)
 	@$(GRADLEW) runClient
 
 ## clean: rimuove gli artefatti di build
@@ -120,7 +126,7 @@ live-server: setup
 
 ## live-client: il client con la mod, da sorgente, entra nel server di test come Bea (ARGS="--baritone jar --mode plan")
 .PHONY: live-client
-live-client: setup
+live-client: setup $(BARITONE_JAR)
 	@uv run tools/live/client.py $(ARGS)
 
 ## live-proxy: un proxy TCP con ping tra client e server (ARGS="--delay 200"; il client con ARGS="--server 127.0.0.1:25566")

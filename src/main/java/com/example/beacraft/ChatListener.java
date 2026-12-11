@@ -6,6 +6,7 @@ import com.mojang.authlib.GameProfile;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.network.chat.ChatType;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -34,7 +35,10 @@ public final class ChatListener {
 
     public static void register() {
         ClientReceiveMessageEvents.CHAT.register((message, signedMessage, sender, params, timestamp) -> {
-            broadcastChat("player", sender, message.getString());
+            // a whisper reads "Marco whispers to you: ..." only in English: the chat
+            // type says it in every language
+            boolean whisper = params != null && params.chatType().is(ChatType.MSG_COMMAND_INCOMING);
+            broadcastChat("player", sender, message.getString(), whisper);
         });
 
         // System lines: joins, leaves, deaths, /me. `overlay` is the action bar,
@@ -42,13 +46,13 @@ public final class ChatListener {
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (overlay)
                 return;
-            broadcastChat("system", null, message.getString());
+            broadcastChat("system", null, message.getString(), false);
         });
 
         BeaCraftMod.LOGGER.info("ChatListener registered: Bea can hear in-game chat.");
     }
 
-    private static void broadcastChat(String kind, GameProfile sender, String text) {
+    private static void broadcastChat(String kind, GameProfile sender, String text, boolean whisper) {
         if (text == null || text.isBlank())
             return;
 
@@ -64,6 +68,8 @@ public final class ChatListener {
             author.addProperty("name", sender.name());
             json.add("author", author);
             json.addProperty("distance", distanceTo(sender.id().toString()));
+            if (whisper)
+                json.addProperty("whisper", true);
         }
 
         ActionManager.broadcast(json.toString());

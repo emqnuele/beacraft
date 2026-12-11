@@ -1,11 +1,11 @@
 package com.example.beacraft.utils;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Ingredient;
 
 /**
  * Fills a crafting grid the way a hand does: pick a stack up, put one in each
@@ -16,19 +16,58 @@ public final class HandGrid {
     // the slot the stack in her hand came out of, to set the rest back into
     private int origin = -1;
 
-    /** Queues the clicks that put {@code times} crafts of this recipe into the open grid. */
-    public void lay(Minecraft client, Clicks hand, HandRecipe recipe, int gridWidth, int times) {
+    /**
+     * Queues the clicks that put {@code plan.times()} crafts of this recipe into
+     * the open grid, each cell getting the item the plan chose for it.
+     */
+    public void lay(Minecraft client, Clicks hand, HandRecipe recipe, CraftChoice.Plan plan, int gridWidth) {
         for (int i = 0; i < recipe.cells.size(); i++) {
-            Ingredient wants = recipe.cells.get(i);
+            String wants = plan.cells().get(i);
             if (wants == null) {
                 continue;
             }
             int slot = 1 + (i / recipe.width) * gridWidth + i % recipe.width;
-            for (int n = 0; n < times; n++) {
+            for (int n = 0; n < plan.times(); n++) {
                 hand.then(new PutOne(client, hand, slot, wants));
             }
         }
         hand.then(() -> putBack(client));
+    }
+
+    /** Queues the clicks that take everything in the grid back into her pack, whatever is in her hand first. */
+    public void takeBack(Minecraft client, Clicks hand, int cells) {
+        hand.then(() -> putBack(client));
+        for (int slot = 1; slot <= cells; slot++) {
+            int at = slot;
+            hand.then(() -> {
+                AbstractContainerMenu menu = client.player.containerMenu;
+                if (at >= menu.slots.size() || menu.getSlot(at).getItem().isEmpty()) {
+                    return false;
+                }
+                client.gameMode.handleInventoryMouseClick(menu.containerId, at, 0, ClickType.QUICK_MOVE,
+                        client.player);
+                return true;
+            });
+        }
+    }
+
+    /** Nothing left in the first {@code cells} cells of the grid, nor in her hand. */
+    public static boolean empty(Minecraft client, int cells) {
+        AbstractContainerMenu menu = client.player.containerMenu;
+        if (!menu.getCarried().isEmpty()) {
+            return false;
+        }
+        for (int slot = 1; slot <= cells && slot < menu.slots.size(); slot++) {
+            if (!menu.getSlot(slot).getItem().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** "minecraft:cobblestone" */
+    public static String fullId(ItemStack stack) {
+        return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
     /** Sets down whatever is still in her hand; true when that took a click. */
@@ -50,9 +89,9 @@ public final class HandGrid {
         private final Minecraft client;
         private final Clicks hand;
         private final int slot;
-        private final Ingredient wants;
+        private final String wants;
 
-        PutOne(Minecraft client, Clicks hand, int slot, Ingredient wants) {
+        PutOne(Minecraft client, Clicks hand, int slot, String wants) {
             this.client = client;
             this.hand = hand;
             this.slot = slot;
@@ -68,7 +107,8 @@ public final class HandGrid {
             ItemStack held = menu.getCarried();
             ItemStack there = menu.getSlot(slot).getItem();
             if (!held.isEmpty()) {
-                if (wants.test(held) && (there.isEmpty() || ItemStack.isSameItemSameComponents(there, held))) {
+                if (fullId(held).equals(wants)
+                        && (there.isEmpty() || ItemStack.isSameItemSameComponents(there, held))) {
                     click(client, menu, slot, 1);
                     return true;
                 }
@@ -80,7 +120,7 @@ public final class HandGrid {
             }
             for (Slot s : menu.slots) {
                 ItemStack stack = s.getItem();
-                if (s.container == client.player.getInventory() && !stack.isEmpty() && wants.test(stack)
+                if (s.container == client.player.getInventory() && !stack.isEmpty() && fullId(stack).equals(wants)
                         && (there.isEmpty() || ItemStack.isSameItemSameComponents(there, stack))) {
                     origin = s.index;
                     click(client, menu, s.index, 0);

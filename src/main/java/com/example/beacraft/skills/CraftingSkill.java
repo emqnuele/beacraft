@@ -2,6 +2,7 @@ package com.example.beacraft.skills;
 
 import com.example.beacraft.RecipeCalculator;
 import com.example.beacraft.utils.Clicks;
+import com.example.beacraft.utils.CraftChoice;
 import com.example.beacraft.utils.Fmt;
 import com.example.beacraft.utils.HandGrid;
 import com.example.beacraft.utils.HandRecipe;
@@ -19,6 +20,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
@@ -26,9 +28,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -41,6 +46,14 @@ import java.util.TreeSet;
  * and takes it back afterwards. Whether a recipe fits 2x2 is its shape, not
  * its number of ingredients: a slab is three planks in a row. When something
  * is short the answer says what, and how much.
+ *
+ * <p>The recipe book and the recipes she knows by heart are weighed together:
+ * on a modded server the book can hold only an odd recipe for a common item
+ * (a chest from a bamboo chest and a lever) while the plain one was never
+ * unlocked. One she can make with what she carries wins. Laid by hand, a grid
+ * that makes something else is taken back and laid again with other items, or
+ * with another recipe for the same thing; whatever was in the grid is checked
+ * back into her pack.
  */
 public class CraftingSkill implements Skill {
     private static final Logger LOGGER = LoggerFactory.getLogger("beacraft-skill-crafting");
@@ -52,8 +65,10 @@ public class CraftingSkill implements Skill {
     private static final int MAX_EMPTY_BATCHES = 2;
     // crafts laid in the grid by hand at once: every one of them is a click a cell
     private static final int MAX_HAND_BATCH = 16;
+    // grids laid again, with other items or another recipe, after one made the wrong thing
+    private static final int MAX_RETRIES = 4;
 
-    private enum State { STATION, OPEN_GRID, FILL, WAIT_FILLED, WAIT_TAKEN, CLOSE, LEAVE, FINISHED }
+    private enum State { STATION, OPEN_GRID, FILL, WAIT_FILLED, WAIT_TAKEN, CLEAR, CLOSE, LEAVE, FINISHED }
 
     private State state = State.FINISHED;
     private String result = "SUCCESS";
@@ -63,9 +78,18 @@ public class CraftingSkill implements Skill {
     private String query = "";
     private String item = "";
     private RecipeHolder<?> recipe;
-    // set when the recipe book has nothing: she puts the ingredients in the grid herself
+    // set when she puts the ingredients in the grid herself instead of asking the book
     private HandRecipe byHand;
     private final HandGrid grid = new HandGrid();
+    // other recipes she knows for the same item, to lay instead when one goes wrong
+    private final List<HandRecipe> spare = new ArrayList<>();
+    // items that already made the wrong thing in a cell that could take something else
+    private final Set<String> avoid = new HashSet<>();
+    private CraftChoice.Plan plan;
+    private Map<String, Integer> planHave = Map.of();
+    private int retries;
+    // why the last grid went wrong: the answer if no other grid works
+    private String pending = "";
     private int perCraft = 1;
     private int crafts;
     private int wanted;
@@ -98,21 +122,47 @@ public class CraftingSkill implements Skill {
         }
 
         Map<String, Integer> have = RecipeCalculator.getAvailableItems(client.player.getInventory());
-        List<RecipeHolder<?>> candidates = recipesFor(client, query);
-        if (candidates.isEmpty()) {
-            byHand = HandRecipe.find(client, query, have);
-            if (byHand == null) {
-                finish(isItem(query) ? "FAILURE_NO_RECIPE" : "FAILURE_INVALID_ARGS", noRecipe(query));
-                return;
+        List<RecipeHolder<?>> book = recipesFor(client, query);
+        List<HandRecipe> known = HandRecipe.candidates(client, query);
+        RecipeHolder<?> bestBook = null;
+        HandRecipe bestHand = null;
+        int bestRank = Integer.MAX_VALUE;
+        for (RecipeHolder<?> e : book) {
+            int rank = CraftChoice.rank(RecipeCalculator.maxCraftable(requirementsOf(e), have) > 0, true,
+                    e.id().getNamespace().equals("minecraft"), RecipeCalculator.fits(e, 2, 2));
+            if (rank < bestRank) {
+                bestBook = e;
+                bestRank = rank;
             }
+        }
+        for (HandRecipe h : known) {
+            int rank = CraftChoice.rank(h.feasible(have), false, h.vanilla(), h.fits(2, 2));
+            if (rank < bestRank) {
+                bestHand = h;
+                bestBook = null;
+                bestRank = rank;
+            }
+        }
+        if (bestBook == null && bestHand == null) {
+            finish(isItem(query) ? "FAILURE_NO_RECIPE" : "FAILURE_INVALID_ARGS", noRecipe(query));
+            return;
+        }
+        if (bestHand != null) {
+            byHand = bestHand;
             item = byHand.item;
             perCraft = byHand.count;
         } else {
-            recipe = pick(candidates, have);
+            recipe = bestBook;
             ItemStack out = resultOf(client, recipe);
             item = Hands.id(out);
             perCraft = Math.max(1, out.getCount());
         }
+        for (HandRecipe h : known) {
+            if (h != byHand && h.item.equals(item) && h.feasible(have)) {
+                spare.add(h);
+            }
+        }
+        spare.sort(Comparator.comparingInt(h -> CraftChoice.rank(true, false, h.vanilla(), h.fits(2, 2))));
         // count is items wanted; quantity is the old meaning, times the recipe runs
         crafts = count > 0 ? ceilDiv(count, perCraft) : Math.max(1, quantity);
         wanted = count > 0 ? count : crafts * perCraft;
@@ -147,7 +197,7 @@ public class CraftingSkill implements Skill {
             hand.tick();
             return;
         }
-        if (wait > 0 && state != State.WAIT_FILLED && state != State.WAIT_TAKEN) {
+        if (wait > 0 && state != State.WAIT_FILLED && state != State.WAIT_TAKEN && state != State.CLEAR) {
             wait--;
             return;
         }
@@ -157,6 +207,7 @@ public class CraftingSkill implements Skill {
             case FILL -> fill(client);
             case WAIT_FILLED -> waitFilled(client);
             case WAIT_TAKEN -> waitTaken(client);
+            case CLEAR -> clear(client);
             case CLOSE -> close(client);
             case LEAVE -> leave(client);
             default -> { }
@@ -212,7 +263,19 @@ public class CraftingSkill implements Skill {
         }
         int id = menu.containerId;
         if (byHand != null) {
-            grid.lay(client, hand, byHand, table ? 3 : 2, Math.min(batch, MAX_HAND_BATCH));
+            Map<String, Integer> have = RecipeCalculator.getAvailableItems(client.player.getInventory());
+            List<CraftChoice.Plan> plans = plansFor(client, byHand, have, Math.min(batch, MAX_HAND_BATCH));
+            if (plans.isEmpty()) {
+                if (retries++ < MAX_RETRIES && nextRecipe(client)) {
+                    return;
+                }
+                conclude(client, "FAILURE_NOT_CRAFTED", pending.isEmpty()
+                        ? "what you carry does not fill the grid for " + item + "." : pending);
+                return;
+            }
+            plan = plans.get(0);
+            planHave = have;
+            grid.lay(client, hand, byHand, plan, table ? 3 : 2);
             wait = SETTLE_TICKS;
             state = State.WAIT_FILLED;
             return;
@@ -242,18 +305,28 @@ public class CraftingSkill implements Skill {
             return;
         }
         if (out.isEmpty()) {
-            // laid by hand a second time it would be added to what is already in the grid
-            if (byHand != null || ++emptyBatches >= MAX_EMPTY_BATCHES) {
-                conclude(client, "FAILURE_NOT_CRAFTED", "the grid never showed " + item
-                        + ": the server did not take the recipe.");
+            String why = "the grid never showed " + item + ": the server did not take the recipe.";
+            // laid by hand a second time it would be added to what is already in the grid: take it back first
+            if (byHand != null) {
+                retry(client, why);
+                return;
+            }
+            if (++emptyBatches >= MAX_EMPTY_BATCHES) {
+                if (made == 0 && !spare.isEmpty()) {
+                    log.add("the recipe book's " + item + " was refused; laying the grid by hand");
+                    retry(client, why);
+                    return;
+                }
+                conclude(client, "FAILURE_NOT_CRAFTED", why);
                 return;
             }
             state = State.FILL;
             return;
         }
-        if (byHand != null && !Hands.id(out).equals(item)) {
-            conclude(client, "FAILURE_NOT_CRAFTED", "those ingredients make " + Hands.id(out) + " here, not " + item
-                    + ".");
+        // a mod's recipe of the same shape can answer first, the book's or hers alike
+        if (!Hands.id(out).equals(item)) {
+            log.add("the grid made " + Hands.id(out) + ", not " + item + "; taking it back");
+            retry(client, "those ingredients make " + Hands.id(out) + " here, not " + item + ".");
             return;
         }
         hand.then(() -> {
@@ -285,6 +358,90 @@ public class CraftingSkill implements Skill {
         }
     }
 
+    // --- a grid that went wrong -------------------------------------------------------------
+
+    private int cells() {
+        return table ? 9 : 4;
+    }
+
+    // the grid on screen is the one she is crafting in, not armour slots that share its numbers
+    private boolean gridOpen(Minecraft client) {
+        AbstractContainerMenu menu = client.player.containerMenu;
+        return table ? menu instanceof CraftingMenu : menu instanceof InventoryMenu;
+    }
+
+    /** Take the grid back into her pack, then lay it again some other way if there is one. */
+    private void retry(Minecraft client, String why) {
+        pending = why;
+        if (gridOpen(client)) {
+            grid.takeBack(client, hand, cells());
+        }
+        wait = SETTLE_TICKS;
+        state = State.CLEAR;
+    }
+
+    private void clear(Minecraft client) {
+        boolean empty = !gridOpen(client) || HandGrid.empty(client, cells());
+        if (!empty && --wait > 0) {
+            return;
+        }
+        if (!empty) {
+            conclude(client, "FAILURE_NOT_CRAFTED", pending + " What was in the grid did not all come back to your"
+                    + " inventory" + (client.player.getInventory().getFreeSlot() < 0 ? ": it is full." : "."));
+            return;
+        }
+        if (retries++ >= MAX_RETRIES || !nextAttempt(client)) {
+            conclude(client, "FAILURE_NOT_CRAFTED", pending);
+            return;
+        }
+        state = State.FILL;
+    }
+
+    /** The same recipe with other items where a cell could take them, else another recipe; false for neither. */
+    private boolean nextAttempt(Minecraft client) {
+        if (byHand != null && plan != null) {
+            Set<String> tried = CraftChoice.ambiguous(byHand.options(), plan, planHave);
+            if (avoid.addAll(tried)) {
+                Map<String, Integer> have = RecipeCalculator.getAvailableItems(client.player.getInventory());
+                List<CraftChoice.Plan> again = plansFor(client, byHand, have, plan.times());
+                if (!again.isEmpty() && !again.get(0).cells().equals(plan.cells())) {
+                    log.add("laying " + item + " again without " + String.join(", ", shortIds(tried)));
+                    return true;
+                }
+            }
+        }
+        return nextRecipe(client);
+    }
+
+    private boolean nextRecipe(Minecraft client) {
+        Map<String, Integer> have = RecipeCalculator.getAvailableItems(client.player.getInventory());
+        while (!spare.isEmpty()) {
+            HandRecipe next = spare.remove(0);
+            if (!next.fits(table ? 3 : 2, table ? 3 : 2) || !next.feasible(have)) {
+                continue;
+            }
+            byHand = next;
+            plan = null;
+            emptyBatches = 0;
+            if (next.count != perCraft) {
+                int done = made / perCraft;
+                perCraft = next.count;
+                crafts = done + ceilDiv(Math.max(0, wanted - made), perCraft);
+            }
+            log.add("trying another recipe for " + item);
+            return true;
+        }
+        return false;
+    }
+
+    private static List<String> shortIds(Set<String> ids) {
+        List<String> out = new ArrayList<>();
+        for (String id : new TreeSet<>(ids)) {
+            out.add(ItemQuery.normalize(id));
+        }
+        return out;
+    }
+
     // --- finishing ------------------------------------------------------------------------
 
     /** Close up (and take back a table she set down), then answer; a null code means judge by what was made. */
@@ -294,6 +451,10 @@ public class CraftingSkill implements Skill {
             message = why;
         }
         hand.clear();
+        if (byHand != null && gridOpen(client)) {
+            // whatever is still in the grid goes back into her pack, not to the ground when it closes
+            grid.takeBack(client, hand, cells());
+        }
         // a glance at what came out before the screen goes
         wait = client.screen != null ? Pace.linger() : 0;
         state = State.CLOSE;
@@ -329,12 +490,15 @@ public class CraftingSkill implements Skill {
             usedUp.remove("crafting_table");
         }
         String used = Inventories.describe(usedUp);
+        // nothing made, yet something is gone: it stayed in the grid or fell to the ground
+        String lost = got <= 0 && !used.isEmpty()
+                ? " " + used + " did not come back to your inventory: look on the ground nearby." : "";
         if (!message.isEmpty()) {
-            finish(result, message + (got > 0 ? " Made " + got + " " + item + " first." : ""));
+            finish(result, message + (got > 0 ? " Made " + got + " " + item + " first." : "") + lost);
             return;
         }
         if (got <= 0) {
-            finish("FAILURE_NOT_CRAFTED", "no " + item + " came out" + where + ".");
+            finish("FAILURE_NOT_CRAFTED", "no " + item + " came out" + where + "." + lost);
             return;
         }
         String text = "crafted " + got + " " + item + (used.isEmpty() ? "" : " from " + used) + where;
@@ -370,23 +534,32 @@ public class CraftingSkill implements Skill {
         return out;
     }
 
-    // one she can make now first, then one that needs no table, then the book's order
-    private static RecipeHolder<?> pick(List<RecipeHolder<?>> candidates, Map<String, Integer> have) {
-        RecipeHolder<?> best = null;
-        int bestRank = Integer.MAX_VALUE;
-        for (RecipeHolder<?> e : candidates) {
-            int rank = (RecipeCalculator.maxCraftable(requirementsOf(e), have) > 0 ? 0 : 2)
-                    + (RecipeCalculator.fits(e, 2, 2) ? 0 : 1);
-            if (rank < bestRank) {
-                best = e;
-                bestRank = rank;
-            }
-        }
-        return best;
-    }
-
     private static ItemStack resultOf(Minecraft client, RecipeHolder<?> entry) {
         return entry.value().getResultItem(client.level.registryAccess());
+    }
+
+    /**
+     * The ways to fill the grid with what she has, best first: only those that
+     * make the item on this server, by the recipes it sent. When none does, the
+     * answer says what the grid would make instead.
+     */
+    private List<CraftChoice.Plan> plansFor(Minecraft client, HandRecipe r, Map<String, Integer> have, int times) {
+        List<CraftChoice.Plan> good = new ArrayList<>();
+        String instead = "";
+        for (CraftChoice.Plan p : CraftChoice.plans(r.options(), have, times, avoid, CraftChoice.MAX_PLANS)) {
+            String makes = r.makes(client, p);
+            if (makes.equals(item)) {
+                good.add(p);
+            } else if (instead.isEmpty()) {
+                instead = makes;
+            }
+        }
+        if (good.isEmpty()) {
+            pending = instead.isEmpty()
+                    ? "no way to fill the grid with what you carry makes " + item + " on this server."
+                    : "with what you carry the grid makes " + instead + " on this server, not " + item + ".";
+        }
+        return good;
     }
 
     private List<Ingredient> needed() {

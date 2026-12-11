@@ -1,6 +1,7 @@
 package com.example.beacraft.skills;
 
 import com.example.beacraft.utils.Fmt;
+import com.example.beacraft.utils.GameNotices;
 import com.example.beacraft.utils.Gaze;
 import com.example.beacraft.utils.Hands;
 import com.example.beacraft.utils.MinecraftWorldOracle;
@@ -52,6 +53,8 @@ public class InteractBlockSkill implements Skill {
     private int timer;
     private int waited;
     private int aimTicks;
+    // when the click went out: what the game says from then on is about it
+    private long clickedAt;
     private final Set<BlockPos> tried = new HashSet<>();
     private String result = "SUCCESS";
     private String message = "";
@@ -138,6 +141,7 @@ public class InteractBlockSkill implements Skill {
         client.player.setXRot(look[1]);
         // crouched, the click would place what she holds instead of using the block
         client.options.keyShift.setDown(false);
+        clickedAt = System.currentTimeMillis();
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, target,
                 false));
         client.player.swing(InteractionHand.MAIN_HAND);
@@ -154,6 +158,11 @@ public class InteractBlockSkill implements Skill {
             return;
         }
         String name = Hands.id(before);
+        String said = GameNotices.said(GameNotices.since(clickedAt, 2));
+        if (name.endsWith("_bed")) {
+            sleep(client, said);
+            return;
+        }
         if (client.player.containerMenu != client.player.inventoryMenu) {
             Hands.closeContainer(client);
             finish("SUCCESS", "used " + name + " at " + Fmt.pos(target) + ": it opens a screen, closed again. For a"
@@ -163,7 +172,23 @@ public class InteractBlockSkill implements Skill {
         BlockState now = client.level.getBlockState(target);
         String changed = changes(before, now);
         finish("SUCCESS", "used " + name + " at " + Fmt.pos(target)
-                + (changed.isEmpty() ? "; nothing about it changed." : ": " + changed + "."));
+                + (changed.isEmpty() ? "; nothing about it changed." : ": " + changed + ".") + said);
+    }
+
+    /**
+     * A bed either has her lying in it or tells her why not. It used to answer
+     * "nothing about it changed", twelve times by day, while the game was
+     * saying "you can sleep only at night" on her screen.
+     */
+    private void sleep(Minecraft client, String said) {
+        if (client.player.isSleeping()) {
+            finish("SUCCESS", "you are lying in the bed at " + Fmt.pos(target) + ". The night passes once"
+                    + " everyone on the server is asleep; your spawn point is this bed." + said);
+            return;
+        }
+        finish("FAILURE_CANNOT_SLEEP", "the bed at " + Fmt.pos(target) + " did not let you lie down."
+                + (said.isEmpty() ? " The game gave no reason: usually it is daytime, a monster is near, or"
+                        + " someone is already in it." : said));
     }
 
     /** "open is now true, powered is now true", or "it is now X" when it became another block. */

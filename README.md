@@ -131,3 +131,9 @@ Zulu 8 and let Gradle find it with `-Dorg.gradle.java.installations.paths=<jdk>`
 
 - The automation layer is enabled only when at least one WebSocket client is connected.
 - If all clients disconnect, active automation is stopped and passive managers are disabled.
+
+## License
+
+[GNU AGPL v3.0](LICENSE) (AGPL-3.0-only), for every release after 3.2.0.
+Releases up to 3.2.0 were published under MIT and keep it. [NOTICE](NOTICE)
+has the copyright and the library the jar bundles.

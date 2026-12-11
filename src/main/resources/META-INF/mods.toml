@@ -1,6 +1,6 @@
 modLoader="javafml"
 loaderVersion="[0,)"
-license="MIT"
+license="AGPL-3.0-only"
 issueTrackerURL="https://github.com/emqnuele"
 # a server never loads it, and a server without it never refuses a player who has it
 clientSideOnly=true

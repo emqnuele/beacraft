@@ -5,6 +5,7 @@ import com.mojang.authlib.GameProfile;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.network.chat.ChatType;
 import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.client.event.SystemMessageReceivedEvent;
 
@@ -37,7 +38,8 @@ public final class ChatListener {
     public static void register() {
         // block lambdas: these buses can cancel, and a lambda that returns a boolean would cancel the line
         ClientChatReceivedEvent.Player.BUS.addListener(event -> {
-            broadcastChat("player", profileOf(event), event.getMessage().getString());
+            broadcastChat("player", profileOf(event), event.getMessage().getString(),
+                    isWhisper(event.getBoundChatType()));
         });
 
         // System lines: joins, leaves, deaths, /me. `overlay` is the action bar,
@@ -45,12 +47,12 @@ public final class ChatListener {
         SystemMessageReceivedEvent.BUS.addListener(event -> {
             if (event.isOverlay())
                 return;
-            broadcastChat("system", null, event.getMessage().getString());
+            broadcastChat("system", null, event.getMessage().getString(), false);
         });
 
         // a chat line the server disguised: it names no one we can trust
         ClientChatReceivedEvent.BUS.addListener(event -> {
-            broadcastChat("system", null, event.getMessage().getString());
+            broadcastChat("system", null, event.getMessage().getString(), false);
         });
 
         BeaCraftMod.LOGGER.info("ChatListener registered: Bea can hear in-game chat.");
@@ -71,7 +73,15 @@ public final class ChatListener {
         return new GameProfile(id, event.getBoundChatType().name().getString());
     }
 
-    private static void broadcastChat(String kind, GameProfile sender, String text) {
+    /**
+     * A whisper reads "Marco whispers to you: ..." only in English: the chat
+     * type says it in every language.
+     */
+    private static boolean isWhisper(ChatType.Bound bound) {
+        return bound != null && bound.chatType().is(ChatType.MSG_COMMAND_INCOMING);
+    }
+
+    private static void broadcastChat(String kind, GameProfile sender, String text, boolean whisper) {
         if (text == null || text.isBlank())
             return;
 
@@ -87,6 +97,8 @@ public final class ChatListener {
             author.addProperty("name", sender.name());
             json.add("author", author);
             json.addProperty("distance", distanceTo(sender.id().toString()));
+            if (whisper)
+                json.addProperty("whisper", true);
         }
 
         ActionManager.broadcast(json.toString());

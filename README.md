@@ -13,7 +13,7 @@ One branch per loader and game version: `main` (Fabric 26.2), `forge/26.2`,
 Fabric lines that no longer get updates.
 
 - **Author:** `emqnuele`
-- **Version:** `3.2.0`
+- **Version:** `3.2.1`
 - **Minecraft:** `26.2` · **Loader:** NeoForge `26.2.0.90` · **Java:** `25`
 
 ## Quick start

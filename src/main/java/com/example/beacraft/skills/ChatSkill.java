@@ -21,6 +21,11 @@ public class ChatSkill implements Skill {
                 result = "FAILURE_BARITONE_PREFIX";
                 message = "a chat line starting with '" + prefix + "' is a Baritone command on this client; say it"
                         + " without the '" + prefix + "'.";
+            } else if (client.player != null && msg.startsWith("/") && msg.length() > 1) {
+                // sendChat posts a slash line as plain text; the chat screen runs it through sendCommand
+                LOGGER.info("Running command: " + msg);
+                client.player.connection.sendCommand(msg.substring(1));
+                message = "ran the command: " + msg;
             } else if (client.player != null) {
                 LOGGER.info("Sending chat message: " + msg);
                 client.player.connection.sendChat(msg);
